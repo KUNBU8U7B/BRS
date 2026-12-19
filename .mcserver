@@ -1,0 +1,10 @@
+#!/data/data/com.termux/files/usr/bin/env bash
+# Peluncur mudah: cukup jalankan `mcserver` dari mana saja.
+#   mcserver           -> TUI brs (folder server otomatis: ~/mcserver atau ~/mc2)
+#   mcserver ~/DIR     -> TUI pada folder itu
+#   mcserver web       -> Web UI
+#   mcserver core      -> server langsung tanpa TUI
+set -euo pipefail
+BR="$HOME/AN-UI/brserver/target/release/brs"
+[[ -x "$BR" ]] || BR="/data/data/com.termux/files/home/AN-UI/brserver/target/release/brs"
+exec "$BR" "$@"

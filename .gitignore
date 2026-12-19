@@ -1,0 +1,29 @@
+# Arsip & APK besar (bukan kode)
+*.zip
+*.xapk
+*.apk
+bedrock_server
+*.exe
+
+# Hasil build
+target/
+*.o
+*.so
+
+# Rahasia & data lokal
+keys/
+*.key
+ddns.conf
+ddns.status
+*.log
+logs/
+offer.sdp
+server.properties
+auth-keys.json
+
+# Riset lama
+.research/
+
+# Sistem
+.DS_Store
+*.tmp
