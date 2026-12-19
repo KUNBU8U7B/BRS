@@ -3079,3 +3079,115 @@ dijalankan di Android/Termux dan tidak kami jalankan. Analisa hanya pada
 daftar file, `server.properties`, dan data pendukung. Tidak ada kode BDS yang
 disalin ke server kita; yang diambil hanya **nilai konstanta protokol** yang
 lalu ditulis ulang di Rust.
+
+## XXXI.24 Konfigurasi Server melalui TUI dan Web UI
+
+Server BRS sekarang dapat dikonfigurasi langsung melalui TUI dan Web UI tanpa harus mengedit file `server.properties` secara manual.
+
+### TUI: Menu Server Config
+
+Di TUI, tekan tombol **`c`** untuk membuka menu konfigurasi server:
+
+```
+=== Server Config (/path/to/mcserver) ===
+1. gamemode      = survival
+2. motd          = Server BRS
+3. max-players   = 10
+4. view-distance = 10
+5. level-name    = world
+6. server-port   = 19132
+7. save & exit
+8. cancel
+Pilih [1-8]: _
+```
+
+Pilihan yang tersedia:
+- **1** - Mengubah gamemode (survival/creative/adventure/spectator)
+- **2** - Mengubah MOTD (pesan sambutan)
+- **3** - Mengubah jumlah pemain maksimum
+- **4** - Mengubah view-distance (jarak pemuatan chunk)
+- **5** - Mengubah nama world (level-name)
+- **6** - Mengubah port TCP server
+- **7** - Simpan konfigurasi dan keluar
+- **8** - Batal tanpa menyimpan
+
+Perubahan akan langsung ditulis ke `~/mcserver/server.properties` dan berlaku saat server dijalankan ulang.
+
+### Web UI: Kartu Server Config
+
+Di Web UI (`http://<IP-LAN>:19131`), kartu **Server Config** menampilkan formulir dengan semua pengaturan server:
+
+| Field | Deskripsi |
+|-------|-----------|
+| Gamemode | survival, creative, adventure, atau spectator |
+| MOTD | Pesan sambutan yang ditampilkan di daftar server MCPE |
+| Max Players | Jumlah pemain maksimum |
+| View Distance | Jarak pemuatan chunk (blok) |
+| Level Name | Nama folder world |
+| Server Port | Port TCP untuk sinyal dan login |
+
+Klik **Simpan** untuk menyimpan perubahan, atau **Kembali** untuk batal.
+
+### File server.properties
+
+Semua pengaturan juga tersimpan di `~/mcserver/server.properties`:
+
+```properties
+server-port=19132
+gamemode=survival
+max-players=10
+view-distance=10
+level-name=world
+motd=Server BRS
+force-gamemode=false
+online-mode=false
+```
+
+Anda juga dapat mengedit file ini secara langsung dengan editor teks (nano, vim, dll.).
+
+---
+
+## Struktur Repository (Terbaru)
+
+```
+AN-UI/                 <- direktori proyek
+├── README.md          <- panduan penggunaan lengkap
+├── dokumentasi.md     <- indeks dokumentasi
+├── dokumentasi-server.md   <- pembuatan server + protokol (BAGIAN VI–XXXI.24)
+├── dokumentasi-ui-mc.md    <- analisis UI/UX Minecraft Bedrock (BAGIAN I–V)
+├── brserver/                 <- kode server (satu file)
+│   ├── Cargo.toml            <- [dependencies] kosong
+│   └── src/main.rs           -> seluruh kode (~8.700 baris)
+├── .brs / .mcserver          <- launcher singkat
+└── mcserver/                 <- folder server contoh (world, properties, keys, logs)
+```
+
+---
+
+## Kontribusi & GitHub
+
+Proyek ini dikelola di GitHub: https://github.com/KUNBU8U7B/BRS
+
+```sh
+git clone https://github.com/KUNBU8U7B/BRS.git
+cd BRS
+cd brserver && cargo build --release
+~/.brs
+```
+
+Silakan buka **Issue** untuk laporan bug atau fitur, dan **Pull Request** untuk perbaikan kode. Harap sertakan hasil `cargo test --release` dan log error jika menemukan masalah.
+
+---
+
+## Batasan yang Jujur
+
+* **Belum diuji join dengan MCPE asli sampai masuk dunia penuh** — protokol login sudah terverifikasi melalui alat uji (probe) sendiri, tetapi belum dicoba langsung dari aplikasi Minecraft Bedrock di HP.
+* **ItemRegistry masih minimal** (kosong). Terrain saat ini chunk datar sederhana (udara + lantai batu).
+* **WebRTC relay/TURN belum ada**. Koneksi dari internet sangat bergantung pada NAT/port forward yang benar. Jika operator pakai CGNAT, join dari luar tidak akan bekerja tanpa VPS/relay.
+* **Tidak ada dependensi pihak ketiga** — semua protokol dikembangkan sendiri dari analisa statis APK dan skema protokol publik, bukan dicopy dari BDS atau Basalt.
+
+---
+
+Selamat mencoba! 🎮
+
+Jika ada yang masih kurang jelas, silakan buka **Issue** di GitHub repository ini.

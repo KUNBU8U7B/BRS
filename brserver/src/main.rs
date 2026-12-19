@@ -9193,6 +9193,141 @@ fn tui_world_key(key: &str, state: &Arc<Mutex<TuiState>>) -> bool {
     false
 }
 
+// Konfigurasi server melalui TUI: edit server.properties
+fn tui_server_config(state: &Arc<Mutex<TuiState>>) {
+    let dir = {
+        let st = lock(state);
+        st.dir.clone()
+    };
+    let props_path = PathBuf::from(&dir).join("server.properties");
+    let props = fs::read_to_string(&props_path).unwrap_or_default();
+
+    let mut gamemode = prop_line(&props, "gamemode", "survival");
+    let mut motd = prop_line(&props, "motd", "Server BRS");
+    let mut max_players = prop_line(&props, "max-players", "10");
+    let mut view_distance = prop_line(&props, "view-distance", "10");
+    let mut level_name = prop_line(&props, "level-name", "world");
+    let mut server_port = prop_line(&props, "server-port", "19132");
+
+    loop {
+        print!("\u{1b}[2J\u{1b}[H");
+        println!("=== Server Config ({}) ===", dir);
+        println!("1. gamemode      = {}", gamemode);
+        println!("2. motd          = {}", motd);
+        println!("3. max-players   = {}", max_players);
+        println!("4. view-distance = {}", view_distance);
+        println!("5. level-name    = {}", level_name);
+        println!("6. server-port   = {}", server_port);
+        println!("7. save & exit");
+        println!("8. cancel");
+        print!("Pilih [1-8]: ");
+        let _ = std::io::stdout().flush();
+
+        let choice = read_single_char();
+        match choice.as_str() {
+            "1" => {
+                print!("gamemode (survival/creative/adventure/spectator): ");
+                let _ = std::io::stdout().flush();
+                gamemode = prompt_raw().unwrap_or_else(|_| gamemode.clone());
+            }
+            "2" => {
+                print!("motd: ");
+                let _ = std::io::stdout().flush();
+                motd = prompt_raw().unwrap_or_else(|_| motd.clone());
+            }
+            "3" => {
+                print!("max-players: ");
+                let _ = std::io::stdout().flush();
+                max_players = prompt_raw().unwrap_or_else(|_| max_players.clone());
+            }
+            "4" => {
+                print!("view-distance: ");
+                let _ = std::io::stdout().flush();
+                view_distance = prompt_raw().unwrap_or_else(|_| view_distance.clone());
+            }
+            "5" => {
+                print!("level-name: ");
+                let _ = std::io::stdout().flush();
+                level_name = prompt_raw().unwrap_or_else(|_| level_name.clone());
+            }
+            "6" => {
+                print!("server-port: ");
+                let _ = std::io::stdout().flush();
+                server_port = prompt_raw().unwrap_or_else(|_| server_port.clone());
+            }
+            "7" => {
+                let mut new_props = String::new();
+                new_props.push_str(&format!("server-port={}\n", server_port));
+                new_props.push_str(&format!("gamemode={}\n", gamemode));
+                new_props.push_str(&format!("max-players={}\n", max_players));
+                new_props.push_str(&format!("view-distance={}\n", view_distance));
+                new_props.push_str(&format!("level-name={}\n", level_name));
+                new_props.push_str(&format!("motd={}\n", motd));
+                new_props.push_str("force-gamemode=false\n");
+                new_props.push_str("online-mode=false\n");
+                match write_file(&props_path, new_props.as_bytes()) {
+                    Ok(()) => {
+                        let mut st = lock(state);
+                        st.message = "server.properties saved".to_string();
+                    }
+                    Err(e) => {
+                        let mut st = lock(state);
+                        st.message = format!("save failed: {}", e);
+                    }
+                }
+                return;
+            }
+            "8" => return,
+            _ => {}
+        }
+    }
+}
+
+// Baca satu karakter tanpa Enter (mode raw sudah aktif di TUI)
+fn read_single_char() -> String {
+    use std::os::unix::io::AsRawFd;
+    let fd = std::io::stdin().as_raw_fd();
+    let mut b = [0u8; 1];
+    match winsz::read_byte(fd, &mut b) {
+        r if r > 0 => (b[0] as char).to_string(),
+        _ => String::new(),
+    }
+}
+
+// Baca baris mentah (untuk input teks di mode raw)
+fn prompt_raw() -> Result<String, String> {
+    use std::os::unix::io::AsRawFd;
+    let fd = std::io::stdin().as_raw_fd();
+    let mut line = String::new();
+    loop {
+        let mut b = [0u8; 1];
+        match winsz::read_byte(fd, &mut b) {
+            r if r > 0 => {
+                match b[0] {
+                    b'\r' | b'\n' => {
+                        println!();
+                        return Ok(line);
+                    }
+                    0x7f | 0x08 => {
+                        if line.pop().is_some() {
+                            print!("\u{8} \u{8}");
+                            let _ = std::io::stdout().flush();
+                        }
+                    }
+                    c if (0x20..0x7f).contains(&c) => {
+                        line.push(c as char);
+                        print!("{}", c as char);
+                        let _ = std::io::stdout().flush();
+                    }
+                    0x03 => return Err("cancelled".to_string()),
+                    _ => {}
+                }
+            }
+            _ => return Err("read error".to_string()),
+        }
+    }
+}
+
 fn activate_selected(state: &Arc<Mutex<TuiState>>, selected: usize) -> bool {
     match selected {
         0 => {
@@ -9512,6 +9647,10 @@ pub fn cmd_tui(args: &[String]) -> Result<bool, String> {
                     break;
                 }
             }
+                "c" => {
+                    numbuf.clear();
+                    tui_server_config(&state);
+                }
             "a" | "c" => {
                 numbuf.clear();
                 if pick(&state, "11", &raw) {
@@ -9605,6 +9744,12 @@ pub fn cmd_tui(args: &[String]) -> Result<bool, String> {
 struct UiState {
     ddns_msg: String,
     world_view: String,
+    sc_gamemode: String,
+    sc_motd: String,
+    sc_max_players: String,
+    sc_view_distance: String,
+    sc_level_name: String,
+    sc_server_port: String,
     proc: Option<Child>,
     status: String,
     pid: String,
@@ -10270,6 +10415,15 @@ fn render_page(state: &Arc<Mutex<UiState>>) -> String {
         )
     };
 
+    // Read server.properties for config display
+    let sc_props = fs::read_to_string(PathBuf::from(&dir).join("server.properties")).unwrap_or_default();
+    let sc_gamemode = prop_line(&sc_props, "gamemode", "survival");
+    let sc_motd = prop_line(&sc_props, "motd", "Server BRS");
+    let sc_max_players = prop_line(&sc_props, "max-players", "10");
+    let sc_view_distance = prop_line(&sc_props, "view-distance", "10");
+    let sc_level_name = prop_line(&sc_props, "level-name", "world");
+    let sc_server_port = prop_line(&sc_props, "server-port", "19132");
+
     let worlds = world_dirs(&PathBuf::from(&dir)).unwrap_or_default();
     let world_rows = worlds
         .iter()
@@ -10449,9 +10603,22 @@ fn render_page(state: &Arc<Mutex<UiState>>) -> String {
         ),
     );
 
+    let sc_card = html_card(
+        "Server Config",
+        &format!(
+            "<form method=\"get\" action=\"/action/server_config_save\" class=\"grid\">            <label>Gamemode <input name=\"gamemode\" value=\"{}\"></label>            <label>MOTD <input name=\"motd\" value=\"{}\"></label>            <label>Max Players <input name=\"max_players\" value=\"{}\"></label>            <label>View Distance <input name=\"view_distance\" value=\"{}\"></label>            <label>Level Name <input name=\"level_name\" value=\"{}\"></label>            <label>Server Port <input name=\"server_port\" value=\"{}\"></label>            <div class=\"actions\"><button class=\"btn ok\" type=\"submit\">Simpan</button>            <a class=\"btn\" href=\"/\">Kembali</a></div>            </form>",
+            html_escape(&sc_gamemode),
+            html_escape(&sc_motd),
+            html_escape(&sc_max_players),
+            html_escape(&sc_view_distance),
+            html_escape(&sc_level_name),
+            html_escape(&sc_server_port)
+        ),
+    );
+
     let body = format!(
-        "<div class=\"grid\">{}{}{}</div>{}{}{}{}{}{}{}{}{}",
-        server_card, version_card, actions_card, create_card, world_card, world_detail_card, console_card, message_card, log_card, ddns_card, pack_card_html(&pack_root), ""
+        "<div class=\"grid\">{}{}{}</div>{}{}{}{}{}{}{}{}{}{}",
+        server_card, version_card, actions_card, create_card, world_card, world_detail_card, console_card, sc_card, message_card, log_card, ddns_card, pack_card_html(&pack_root), ""
     );
 
     html_page("brserver UI", &body)
@@ -10571,6 +10738,43 @@ fn route(method: &str, path: &str, state: &Arc<Mutex<UiState>>) -> Result<(Strin
                     Ok(_) => format!("backup world {}", name),
                     Err(e) => format!("backup gagal: {}", e),
                 };
+            }
+            Ok(("200 OK".to_string(), render_page(state)))
+        }
+        "/action/server_config_save" => {
+            let dir = {
+                let st = ui_lock(state);
+                st.dir.clone()
+            };
+            let props_path = PathBuf::from(&dir).join("server.properties");
+            let gamemode = query_value(path, "gamemode").unwrap_or_default();
+            let motd = query_value(path, "motd").unwrap_or_default();
+            let max_players = query_value(path, "max_players").unwrap_or_default();
+            let view_distance = query_value(path, "view_distance").unwrap_or_default();
+            let level_name = query_value(path, "level_name").unwrap_or_default();
+            let server_port = query_value(path, "server_port").unwrap_or_default();
+
+            let new_props = format!(
+                "server-port={}
+gamemode={}
+max-players={}
+view-distance={}
+level-name={}
+motd={}
+force-gamemode=false
+online-mode=false
+",
+                server_port, gamemode, max_players, view_distance, level_name, motd
+            );
+            match write_file(&props_path, new_props.as_bytes()) {
+                Ok(()) => {
+                    let mut st = ui_lock(state);
+                    st.message = "Server config saved".to_string();
+                }
+                Err(e) => {
+                    let mut st = ui_lock(state);
+                    st.message = format!("Save failed: {}", e);
+                }
             }
             Ok(("200 OK".to_string(), render_page(state)))
         }
@@ -10749,6 +10953,12 @@ pub fn cmd_ui(args: &[String]) -> Result<bool, String> {
     let state = Arc::new(Mutex::new(UiState {
         ddns_msg: String::new(),
         world_view: String::new(),
+        sc_gamemode: String::new(),
+        sc_motd: String::new(),
+        sc_max_players: String::new(),
+        sc_view_distance: String::new(),
+        sc_level_name: String::new(),
+        sc_server_port: String::new(),
         proc: None,
         status: "IDLE".to_string(),
         pid: String::new(),
