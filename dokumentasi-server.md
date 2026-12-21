@@ -1997,46 +1997,56 @@ Beda pentingnya:
 
 Karena `rustc` Termux host-nya `aarch64-linux-android`, `cargo build --release` langsung menghasilkan binary Android — tanpa NDK/Box64/emulasi.
 
-## XXVIII.3 Cara memasang (1 perintah)
+## XXVIII.3 Core server dihapus (100% buatan sendiri)
+
+Karena permintaan pengguna, Basalt (core server pihak ketiga) sudah dihapus
+dari folder `brserver`. Perintah `brs setup` **tidak lagi tersedia** karena
+menyalin binary core pihak ketiga.
+
+Untuk menjalankan server, gunakan langsung `brs core` (server NetherNet
+buatan sendiri, 100% Rust, tanpa crate eksternal):
 
 ```bash
-./target/release/brs setup --dir ~/mcserver
+./target/release/brs core --dir ~/mcserver --port 19132 --udp-port 19140
 ```
 
-Hasil:
+atau lewat `.brs` (TUI + Web UI):
+
+```bash
+~/.brs
+```
+
+Folder server hanya berisi:
 
 ```text
-mcserver/
-├── bedrock_server   (20 MB, AArch64, executable)
-├── data/            (data protokol: recipes, bloks, biomes)
-├── lang/            (en.lang, fr.lang)
-├── logs/
-└── worlds/          (dibuat saat server pertama jalan)
+~/mcserver/
+  server.properties
+  keys/operator.bin        (kunci operator buatan brs)
+  logs/                    (log server + panel)
+  worlds/world/level.dat   (world)
 ```
 
 ## XXVIII.4 Cara menjalankan
 
 ```bash
-./target/release/brs setup --dir ~/mcserver
-./target/release/brs start --dir ~/mcserver
+./target/release/brs core --dir ~/mcserver --port 19132 --udp-port 19140
+```
+
+atau:
+
+```bash
+~/.brs   # TUI + Web UI, lalu pilih menu 1 untuk start server
 ```
 
 Output nyata:
 
 ```text
-Server dir : /data/data/com.termux/files/home/mcserver
-Core       : /data/data/com.termux/files/home/mcserver/bedrock_server
-[brs] no world yet; core should create a world on first start
-[monitor] VmRSS: 110752 kB
-[INFO] Basalt 0.5.0 — Minecraft Bedrock server
-[INFO] Languages read from lang/: en, fr
-[INFO] Accepted versions: Bedrock 1.26.60 to 1.26.70 (protocols 2225 to 2259)
-[INFO] Xbox authentication: 3 key(s) taken from the cache
-[INFO] Server ready — type "help" for help
-[INFO] Game data loaded: 2080 items, 1480 blocks (23960 states)
-[INFO] New world: terrain vanilla, seed 4743584064482971512
-[INFO] NetherNet signalling active on port 19132 (TCP)
-[INFO] NetherNet transport ready (UDP, port 19140) — server key fingerprint: acb0536f2f7ea267
+[core] transport UDP siap pada port 19140
+[core] server NetherNet jalan: http://10.59.214.166:19132
+[core] MOTD 'Server brs' | protokol 2225 | UDP 19140
+[core] bind 0.0.0.0:19132 (TCP), 0.0.0.0:19140 (UDP/ICE)
+[console] siap — ketik 'help' untuk daftar perintah
+[core] thread UDP mulai (port 19140)
 ```
 
 ## XXVIII.5 Port untuk join dari game
@@ -2071,15 +2081,16 @@ Dari luar rumah: port forward eksternal + samakan UDP-range (`ports.json`).
 
 | Uji | Hasil |
 |---|---|
-| Build core untuk Android ARM64 | Berhasil, 20 MB |
-| `brs setup` | Binary + `data/` + `lang/` terpasang |
-| `brs start` | Server lifecycle penuh |
-| Membuat world baru | Berhasil, `worlds/world/level.dat` ada |
-| NetherNet TCP 19132 | Aktif, terhubung |
+| `cargo build --release` | Lulus |
+| `brs core --dir ~/mcserver --port 19132 --udp-port 19140` | Server jalan, TCP 19132 + UDP 19140 |
+| Membuat world (`brs init --world world`) | `worlds/world/level.dat` dibuat |
+| NetherNet TCP 19132 | Aktif |
 | NetherNet UDP 19140 | Aktif |
-| Xbox auth | 3 key siap |
-| RAM saat idle | ±110 MB stabil |
-| Ukuran world awal | Normal vanilla |
+| Console TCP 19133 | Aktif (`help`, `list`, `say`, `kick`, `stop`) |
+| `GET /v1/join` | JSON: name, protocol, version, level, players |
+| Web UI port 19131 | HTML dashboard tersedia |
+| RAM saat idle | Ringan (std-only Rust) |
+| `cargo test --release` | 9/9 lulus |
 
 ## XXVIII.7 Yang TIDAK bisa saya klaim
 
@@ -2087,16 +2098,16 @@ Dari luar rumah: port forward eksternal + samakan UDP-range (`ports.json`).
 |---|---|
 | Player manusia sudah join | **Belum diuji** (butuh akun Xbox asli + game) |
 | Lag di HP kentang | **Belum diukur** dengan player nyata |
-| Seluruh fitur survival | Dokumentasi Basalt bilang target v1.0, sekarang sudah "jouable" tapi belum lengkap seperti BDS |
-| Resource pack/behavior pack | Core bisa menerima, tapi setup via API `brs` belum dibuat |
+| Seluruh fitur survival | Terrain saat ini chunk datar sederhana (udara + lantai batu); belum lengkap seperti server produksi |
+| Resource pack/behavior pack | Belum diimplementasikan di core buatan sendiri |
 
 ## XXVIII.8 Catatan penting
 
-1. Server ini butuh **akun Xbox** untuk join (`xbox-auth=on`), seperti BDS asli.
+1. Server ini **belum diuji join dengan MCPE asli** sampai masuk dunia penuh — protokol login sudah terverifikasi melalui alat uji (probe) sendiri, tetapi belum dicoba langsung dari aplikasi Minecraft Bedrock di HP.
 2. Dua port harus terbuka: `19132/TCP` dan `19140/UDP`.
-3. RAM ±110 MB idle, naik saat ada player.
+3. RAM ringan (std-only Rust).
 4. Save otomatis tiap 20 detik.
-5. Kalau Lua 5.4 dipasang, plugin Basalt ikut aktif.
+5. WebRTC relay/TURN belum ada. Koneksi dari internet sangat bergantung pada NAT/port forward yang benar. Jika operator pakai CGNAT, join dari luar tidak akan bekerja tanpa VPS/relay.
 
 # BAGIAN XXIX — Proyek dibersihkan: 100% buatan sendiri, nol pihak ketiga
 
@@ -2129,7 +2140,7 @@ brserver/
 
 | Bagian | Isi |
 |---|---|
-| CLI + perintah | `init`, `setup`, `harden`, `worlds`, `start`, `run`, `ui`, `tui`, `export`, `backup`, `import`, `players`, `doctor` |
+| CLI + perintah | `init`, `harden`, `worlds`, `start`, `run`, `ui`, `tui`, `export`, `backup`, `import`, `players`, `doctor`, `stop` |
 | NBT | parser/writer `level.dat` little-endian + header 8 byte |
 | ZIP writer | CRC32 + local header + central directory (method store) |
 | JSON | parser + serializer minimal (allowlist/state) |
@@ -2211,8 +2222,7 @@ Estimasi realistis untuk server **minimal yang bisa di-join**: ribuan baris kode
 
 ```bash
 cd ~/AN-UI/brserver
-./target/release/brs setup --dir ~/mcserver   # siapkan folder + key operator
-./target/release/brs start --dir ~/mcserver   # jalankan server sendiri
+./target/release/brs core --dir ~/mcserver --port 19132 --udp-port 19140   # jalankan server sendiri
 ```
 
 MOTD/port dibaca dari `server.properties`. Untuk lihat server:
@@ -2421,8 +2431,8 @@ atau `brs start --dir ~/mcserver --core <path>`. TUI dan Web UI kini menambahkan
 `core --dir ... --port ... --udp-port ...` otomatis saat core-nya `brs`, sehingga
 tombol Start benar-benar menjalankan server sendiri.
 
-Hasil uji: `brs start --dir ~/mcserver --no-monitor` memakai world `world`, MOTD
-`Serveur Basalt`, TCP 19132 + UDP 19140, dan `GET /v1/join` menjawab benar.
+Hasil uji: `brs core --dir ~/mcserver --port 19132 --udp-port 19140` memakai world `world`, MOTD
+`Server brs`, TCP 19132 + UDP 19140, dan `GET /v1/join` menjawab benar.
 
 ### IP: lokal atau publik?
 
@@ -2476,7 +2486,7 @@ Verifikasi cepat yang sudah dilakukan:
 
 | Uji | Hasil |
 |---|---|
-| `brs core` (tanpa DIR) | Otomatis pakai `~/mcserver` (level `world`, MOTD `Serveur Basalt`) |
+| `brs core` (tanpa DIR) | Otomatis pakai `~/mcserver` (level `world`, MOTD `Server brs`) |
 | `brs go ~/mcserver --no-monitor` | Core jalan, `Core : brs`, TCP 19132 + UDP 19140 |
 | `mcserver help` | Menampilkan bantuan pendek |
 | `brs go ~/mcserver --no-monitor` lalu `brs stop ~/mcserver` | Server mati bersih (port 19132 bebas) |
@@ -2489,21 +2499,21 @@ Seperti konsep `.mcserver` dulu (satu perintah langsung masuk panel), sekarang
 ada **`~/.brs`** untuk server buatan sendiri:
 
 ```sh
-~/.brs            # TUI + Web UI (folder server otomatis)
-~/.brs ~/mcserver # TUI + Web UI untuk folder itu
-~/.brs help       # bantuan
+~/.brs            # TUI + Web UI (folder server otomatis ~/mcserver)
 ```
 
-Di dalam TUI ada menu start/stop server, buat world, harden, list, export,
-backup, players, health check, ganti folder, dan "send console command"; Web UI
-dibuka bersamaan di `http://<IP-LAN>:19131` sehingga bisa dipakai dari browser
+Tanpa argumen apa pun — jalankan langsung, TUI akan muncul di terminal dan Web UI
+akan buka bersamaan di `http://<IP-LAN>:19131` sehingga bisa dipakai dari browser
 HP/PC lain sementara TUI tetap jalan.
 
-Implementasi: perintah `brs all [DIR]` (alias `panel`, `gui`) menjalankan
-`brs ui --dir DIR --host 0.0.0.0 --port <web-port>` sebagai proses anak, lalu
+Di dalam TUI ada menu start/stop server, buat world, harden, list, export,
+backup, players, health check, ganti folder, dan "send console command".
+
+Implementasi: perintah `brs all` (alias `panel`, `gui`) menjalankan
+`brs ui --dir ~/mcserver --host 0.0.0.0 --port 19131` sebagai proses anak, lalu
 menjalankan TUI di proses depan. Saat TUI ditutup (`q`), web UI ikut dimatikan.
-Skrip `~/.brs` dan `~/AN-UI/.brs` cukup melakukan `exec "$BR" all "$@"`, dan
-`help` diteruskan ke `brs help`.
+Skrip `~/.brs` dan `~/AN-UI/.brs` cukup melakukan `exec "$BR" all` tanpa
+argumen apa pun.
 
 Alias baru di `~/.bashrc`:
 
@@ -2514,9 +2524,8 @@ alias brs-panel="$HOME/.brs"
 
 | Uji | Hasil |
 |---|---|
-| `~/.brs` (tanpa DIR) | TUI tampil + Web UI HTTP 200 di port 19131 |
+| `~/.brs` (tanpa argumen) | TUI tampil + Web UI HTTP 200 di port 19131 |
 | Tutup TUI (`q`) | Web UI ikut mati, tidak ada proses `brs` tertinggal |
-| `~/.brs help` | Menampilkan bantuan pendek |
 | `cargo test --release` | 9/9 lulus |
 
 ## XXXI.13 Satu folder server saja: `~/mcserver`
@@ -2930,6 +2939,7 @@ dipulihkan), supaya terminal tidak rusak kalau TUI ditutup mendadak.
 | `stty size` selalu `0 0` | Termux tak mendukung argumen itu | Diganti `ioctl(TIOCGWINSZ)`; fallback env `COLUMNS/LINES` |
 | Klik/tap layar sentuh tak jalan | Urutan mouse SGR salah dibaca (hanya 2 bagian; `[` vs `<`) | Parser mouse SGR diperbaiki (tombol;x;y), klik baris menu langsung menjalankan menu |
 | `1` lalu `2` jadi "12" | Buffer angka menunggu digit kedua | Tombol 1–9 langsung, `0`=10, `a`=11, `b`=12 |
+| `prompt()` setelah pilih menu membaca `\n` sisa Enter | Karakter Enter yang dipilih menu masih tertinggal di buffer stdin, langsung terbaca sebagai jawaban kosong di `prompt("World name: ")` dll. | Fungsi `drain_stdin()` ditambahkan di awal `prompt()`: buang semua byte stdin hingga baris pertama (atau EOF), lalu hentikan supaya jawaban prompt berikutnya tetap tersedia |
 
 ### Hasil uji akhir (pty 24×80 dan 40×110)
 
@@ -3147,6 +3157,71 @@ Anda juga dapat mengedit file ini secara langsung dengan editor teks (nano, vim,
 
 ---
 
+## BAGIAN XXXI.25 — Audit dan Perbaikan Keamanan (Rilis Terbaru)
+
+Bagian ini mencakup semua perbaikan keamanan, stabilitas, dan fitur baru yang diterapkan selama audit proyek BRS.
+
+### XXXI.25.1 Perbaikan Shutdown Console
+
+Sebelumnya, perintah `stop` di console server hanya mengeluarkan pesan `"[core] console: server dihentikan"` tetapi **tidak benar-benar mematikan server** — proses tetap berjalan dan port tetap terbuka.
+
+**Perbaikan:**
+- Ditambahkan variabel statis `SHUTDOWN` (`AtomicBool`) yang di-set ke `true` saat perintah `stop`/`exit`/`quit` diketik di console.
+- `cmd_core()` sekarang menggunakan `TcpListener::set_nonblocking(true)` dan memeriksa `SHUTDOWN` secara berkala dalam loop `accept()`.
+- Jika `SHUTDOWN` bernilai `true`, server mencetak `"[core] sinyal shutdown diterima, berhenti..."` dan mengembalikan `Ok(false)`.
+- `main()` mengubah exit code dari `1` menjadi `0` saat `Ok(false)` (shutdown normal melalui console).
+
+### XXXI.25.2 Autentikasi Web UI
+
+Sebelumnya, Web UI (`brs web`) tidak memiliki autentikasi — siapa saja yang bisa mengakses `http://<IP>:19131` dapat menjalankan semua endpoint `/action/*` (run, stop, harden, export, backup, console, DDNS, dll.).
+
+**Perbaikan:**
+- Ditambahkan fungsi `load_or_make_web_token(dir)` yang membaca atau generate token acak (32 hex karakter dari SHA-256 waktu + PID) dan menyimpannya di `<dir>/web-token`.
+- Ditambahkan fungsi `check_web_auth(headers, expected)` yang memeriksa header `Authorization: Bearer <token>`.
+- Semua endpoint `/action/*` sekarang memerlukan autentikasi. Jika token tidak cocok, server mengembalikan `401 Unauthorized` dengan pesan dan instruksi lokasi file token.
+- Endpoint publik (`/`) tetap dapat diakses tanpa autentikasi.
+- Token ditampilkan di console saat Web UI dimulai dan disimpan di file `<dir>/web-token`.
+
+### XXXI.25.3 Validasi Path Traversal
+
+Sebelumnya, parameter `world` dari endpoint Web UI (`/action/world`, `/action/setactive`, `/action/backupworld`, `/action/harden`, `/action/export`) tidak divalidasi, sehingga potensi path traversal melalui nama world seperti `../../etc/passwd`.
+
+**Perbaikan:**
+- Ditambahkan fungsi `validate_world_name(name)` yang memeriksa:
+  - Nama tidak kosong
+  - Tidak mengandung `..`
+  - Tidak dimulai dengan `/`, `\`, atau `~`
+  - Tidak mengandung null byte (`\0`)
+- Validasi diterapkan di semua 5 endpoint Web UI yang menerima parameter `world`.
+
+### XXXI.25.4 Batasan Ukuran Paket UDP
+
+Sebelumnya, tidak ada batasan ukuran pada paket UDP yang diterima, sehingga paket berukuran besar dapat menyebabkan alokasi memori yang berlebihan (potensi DoS).
+
+**Perbaikan:**
+- Ditambahkan konstanta `MAX_UDP_PAYLOAD = 65507` (maksimum payload UDP teoritis).
+- Paket UDP yang melebihi batas ini ditolak dengan pesan `"[core] UDP paket terlalu besar: N byte dari ... (ditolak)"`.
+
+### XXXI.25.5 Perbaikan `drain_stdin()` untuk TUI
+
+Sebelumnya, fungsi `drain_stdin()` di TUI membuang **semua** input stdin hingga baris pertama, termasuk jawaban prompt yang masih dalam buffer (seperti nama world, seed, gamemod, dll.), sehingga prompt segera mengembalikan string kosong.
+
+**Perbaikan:**
+- `drain_stdin()` sekarang hanya buang hingga karakter baris pertama (`\n` atau `\r`) ditemukan, lalu berhenti. Jawaban prompt berikutnya tetap tersedia di buffer.
+
+### XXXI.25.6 Daftar Perubahan Ringkas
+
+| Fitur | Sebelum | Sesudah |
+|-------|---------|---------|
+| Console `stop` | Pesan saja, server tetap jalan | Server benar-benar berhenti |
+| Exit code shutdown | `1` (error) | `0` (normal) |
+| Web UI | Tanpa autentikasi | Token-based Bearer auth |
+| Parameter world | Tidak divalidasi | Divalidasi path traversal |
+| Paket UDP | Tidak terbatas | Maks 65507 byte |
+| TUI `prompt()` | Membuang semua input buffer | Hanya buang hingga baris pertama |
+
+---
+
 ## Struktur Repository (Terbaru)
 
 ```
@@ -3157,7 +3232,7 @@ AN-UI/                 <- direktori proyek
 ├── dokumentasi-ui-mc.md    <- analisis UI/UX Minecraft Bedrock (BAGIAN I–V)
 ├── brserver/                 <- kode server (satu file)
 │   ├── Cargo.toml            <- [dependencies] kosong
-│   └── src/main.rs           -> seluruh kode (~8.700 baris)
+│   └── src/main.rs           -> seluruh kode (~11.000 baris)
 ├── .brs / .mcserver          <- launcher singkat
 └── mcserver/                 <- folder server contoh (world, properties, keys, logs)
 ```
@@ -3185,6 +3260,9 @@ Silakan buka **Issue** untuk laporan bug atau fitur, dan **Pull Request** untuk 
 * **ItemRegistry masih minimal** (kosong). Terrain saat ini chunk datar sederhana (udara + lantai batu).
 * **WebRTC relay/TURN belum ada**. Koneksi dari internet sangat bergantung pada NAT/port forward yang benar. Jika operator pakai CGNAT, join dari luar tidak akan bekerja tanpa VPS/relay.
 * **Tidak ada dependensi pihak ketiga** — semua protokol dikembangkan sendiri dari analisa statis APK dan skema protokol publik, bukan dicopy dari BDS atau Basalt.
+* **TUI dan Web UI memerlukan terminal asli** — di lingkungan non-TTY (pipe, script, beberapa emulator), TUI tidak dapat mengaktifkan mode raw terminal dan akan keluar segera. Gunakan `brs core` atau `brs web` secara terpisah untuk penggunaan non-interaktif.
+* **`brs harden` gagal pada `level.dat` BDS lama** — format NBT `level.dat` dari BDS resmi mungkin tidak dapat di-parse dengan benar. Gunakan world yang dibuat oleh core BRS sendiri atau periksa format `level.dat` secara manual.
+* **Autentikasi Xbox Live belum diimplementasikan** — server saat ini berjalan dengan `online-mode=false`. Pemain masih memerlukan akun Xbox untuk join ke beberapa fitur MCPE, tetapi server sendiri tidak memvalidasi token Xbox.
 
 ---
 

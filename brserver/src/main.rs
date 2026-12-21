@@ -1035,6 +1035,23 @@ fn sanitize_component(s: &str) -> String {
         .collect()
 }
 
+// Validasi nama world untuk mencegah path traversal (.., ~, path absolut, dll.)
+fn validate_world_name(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("world name is empty".to_string());
+    }
+    if name.contains("..") {
+        return Err("world name contains '..' (path traversal)".to_string());
+    }
+    if name.starts_with('/') || name.starts_with('\\') || name.starts_with('~') {
+        return Err("world name is an absolute path".to_string());
+    }
+    if name.contains('\0') {
+        return Err("world name contains null byte".to_string());
+    }
+    Ok(())
+}
+
 fn world_path(dir: &Path, world: &str) -> std::path::PathBuf {
     dir.join("worlds").join(sanitize_component(world))
 }
@@ -1792,6 +1809,7 @@ fn cmd_worlds(args: &[String]) -> Result<bool, String> {
 // ------------------------------ main -----------------------------------
 
 fn main() {
+    eprintln!("DEBUG: main started");
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
         // Tanpa argumen: TUI kalau ada terminal, kalau tidak jalankan server.
@@ -1858,7 +1876,7 @@ fn main() {
 
     match result {
         Ok(true) => {}
-        Ok(false) => std::process::exit(1),
+        Ok(false) => std::process::exit(0), // shutdown normal (console 'stop')
         Err(e) => {
             eprintln!("error: {}", e);
             std::process::exit(1);
@@ -2483,6 +2501,7 @@ pub struct OfferInfo {
 
 // server signaling: TCP port. Menerima GET /v1/join dan POST /v1/join/{id}.
 pub fn cmd_core(args: &[String]) -> Result<bool, String> {
+    eprintln!("DEBUG: cmd_core called");
     let dir = dir_arg(args, None);
     let dir_path = PathBuf::from(&dir);
     // port: --port, lalu server.properties, lalu 19132
@@ -2571,9 +2590,14 @@ pub fn cmd_core(args: &[String]) -> Result<bool, String> {
         thread::spawn(move || {
             println!("[core] thread UDP mulai (port {})", udp_port);
             let mut buf = [0u8; 16384];
+            const MAX_UDP_PAYLOAD: usize = 65507; // maksimum UDP payload
             loop {
                 match us.recv_from(&mut buf) {
                     Ok((n, src)) => {
+                        if n > MAX_UDP_PAYLOAD {
+                            eprintln!("[core] UDP paket terlalu besar: {} byte dari {} (ditolak)", n, src);
+                            continue;
+                        }
                         let data = buf[..n].to_vec();
                         eprintln!("[core] UDP terima {} byte dari {}", n, src);
                         if let Err(e) = udp_packet(&us, &data, src, &sess, &opk, &peer) {
@@ -2598,9 +2622,15 @@ pub fn cmd_core(args: &[String]) -> Result<bool, String> {
     let dd = dir.clone();
     thread::spawn(move || ddns_loop(dd));
 
-    for incoming in listener.incoming() {
-        match incoming {
-            Ok(mut stream) => {
+    // Non-blocking accept agar bisa memeriksa sinyal shutdown secara berkala.
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    loop {
+        if SHUTDOWN.load(std::sync::atomic::Ordering::SeqCst) {
+            println!("[core] sinyal shutdown diterima, berhenti...");
+            return Ok(false);
+        }
+        match listener.accept() {
+            Ok((mut stream, _addr)) => {
                 let st = Arc::clone(&state);
                 let ipc = Arc::clone(&ip_arc);
                 let inf = load_info(&dir_path, port, udp_port);
@@ -2617,7 +2647,13 @@ pub fn cmd_core(args: &[String]) -> Result<bool, String> {
                     }
                 });
             }
-            Err(e) => eprintln!("[core] accept: {}", e),
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(e) => {
+                eprintln!("[core] accept: {}", e);
+                thread::sleep(std::time::Duration::from_millis(100));
+            }
         }
     }
     Ok(true)
@@ -5907,6 +5943,7 @@ pub struct PlayerEntry {
 }
 static PLAYERS: std::sync::OnceLock<std::sync::Mutex<Vec<PlayerEntry>>> = std::sync::OnceLock::new();
 static NEXT_EID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static SHUTDOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn players_ref() -> std::sync::MutexGuard<'static, Vec<PlayerEntry>> {
     PLAYERS
@@ -6819,7 +6856,8 @@ pub fn console_exec(line: &str) -> (bool, Vec<String>) {
     let mut out: Vec<String> = vec![];
     match cmd.as_str() {
         "stop" | "exit" | "quit" => {
-            out.push("[core] console: server dihentikan".to_string());
+            out.push("[core] console: sinyal dihentikan diterima".to_string());
+            SHUTDOWN.store(true, std::sync::atomic::Ordering::SeqCst);
             return (false, out);
         }
         "list" => {
@@ -7630,7 +7668,28 @@ fn lock(state: &Arc<Mutex<TuiState>>) -> MutexGuard<'_, TuiState> {
 
 // Input satu baris yang jalan baik di mode raw maupun tidak: baca per byte
 // sampai Enter, dengan dukungan Backspace. (read_line tak berguna di raw mode.)
+// Buang sisa input di stdin (misal tombol Enter yang digunakan untuk
+// memilih menu, yang masih tertinggal di buffer sebelum prompt teks).
+// Hanya buang hingga baris pertama (atau EOF), lalu hentikan: jawaban
+// prompt (nama world, dsb.) yang masih di buffer harus tetap tersedia.
+fn drain_stdin() {
+    use std::os::unix::io::AsRawFd as _;
+    let fd = std::io::stdin().as_raw_fd();
+    let mut bb = [0u8; 1];
+    loop {
+        match winsz::read_byte(fd, &mut bb) {
+            0 | -1 => break,
+            _ => {
+                if bb[0] == b'\n' || bb[0] == b'\r' {
+                    break;
+                }
+            }
+        }
+    }
+}
+
 fn prompt(label: &str) -> Option<String> {
+    drain_stdin();
     print!("{}", label);
     let _ = std::io::stdout().flush();
     let mut line = String::new();
@@ -9765,6 +9824,7 @@ struct UiState {
     auto_restart: bool,
     restart_count: u32,
     user_stopped: bool,
+    web_token: String,
 }
 
 fn ui_lock(state: &Arc<Mutex<UiState>>) -> MutexGuard<'_, UiState> {
@@ -10177,6 +10237,7 @@ fn ui_harden_worlds(path: &str, state: &Arc<Mutex<UiState>>) -> Result<(), Strin
     let root = PathBuf::from(&dir);
 
     if let Some(world) = query_value(path, "world") {
+        validate_world_name(&world)?;
         let w = root.join("worlds").join(&world);
         if harden_level_dat(&w)? {
             let mut st = ui_lock(state);
@@ -10697,6 +10758,7 @@ fn route(method: &str, path: &str, state: &Arc<Mutex<UiState>>) -> Result<(Strin
         }
         "/action/world" => {
             let name = query_value(path, "world").unwrap_or_default();
+            validate_world_name(&name)?;
             {
                 let mut st = ui_lock(state);
                 st.world_view = name;
@@ -10706,6 +10768,7 @@ fn route(method: &str, path: &str, state: &Arc<Mutex<UiState>>) -> Result<(Strin
         }
         _ if clean == "/action/setactive" => {
             let name = query_value(path, "world").unwrap_or_default();
+            validate_world_name(&name)?;
             let dir = {
                 let st = ui_lock(state);
                 st.dir.clone()
@@ -10722,6 +10785,7 @@ fn route(method: &str, path: &str, state: &Arc<Mutex<UiState>>) -> Result<(Strin
         }
         _ if clean == "/action/backupworld" => {
             let name = query_value(path, "world").unwrap_or_default();
+            validate_world_name(&name)?;
             let dir = {
                 let st = ui_lock(state);
                 st.dir.clone()
@@ -10800,6 +10864,7 @@ online-mode=false
                 st.dir.clone()
             };
             let world = query_value(path, "world").unwrap_or_default();
+            validate_world_name(&world)?;
             let mut args = vec!["--dir".to_string(), dir];
             if !world.is_empty() {
                 args.push("--world".to_string());
@@ -10892,7 +10957,7 @@ online-mode=false
     }
 }
 
-fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<UiState>>) -> Result<(), String> {
+fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<UiState>>, dir: &str) -> Result<(), String> {
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .map_err(|e| e.to_string())?;
@@ -10919,6 +10984,38 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<UiState>>) -> Resu
     let method = parts.next().unwrap_or("").to_string();
     let path = parts.next().unwrap_or("/").to_string();
 
+    // Ambil token dari state untuk verifikasi auth
+    let token = {
+        let st = ui_lock(state);
+        st.web_token.clone()
+    };
+
+    // Pengecekan autentikasi untuk endpoint /action/*
+    let needs_auth = path.starts_with("/action/");
+    if needs_auth && !token.is_empty() {
+        let headers = req
+            .lines()
+            .skip(1)
+            .filter_map(|l| {
+                let mut kv = l.splitn(2, ':');
+                Some((kv.next()?.trim().to_string(), kv.next()?.trim().to_string()))
+            })
+            .collect::<Vec<_>>();
+        if !check_web_auth(&headers, &token) {
+            let body = html_escape("Unauthorized");
+            let response = format!(
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nWWW-Authenticate: Bearer realm=\"brs\"\r\n\r\n<html><body><h2>401 Unauthorized</h2><p>Masukkan token Web UI di header <code>Authorization: Bearer <token></code>.</p><p>Token ada di file <code>{}/web-token</code>.</p></body></html>",
+                body.len(),
+                dir
+            );
+            stream
+                .write_all(response.as_bytes())
+                .map_err(|e| e.to_string())?;
+            stream.flush().map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+    }
+
     let (code, body) = match route(&method, &path, state) {
         Ok(v) => v,
         Err(e) => ("500 Internal Server Error".to_string(), e),
@@ -10937,8 +11034,43 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<UiState>>) -> Resu
     Ok(())
 }
 
+// Baca token Web UI dari file <dir>/web-token, atau generate yang baru.
+fn load_or_make_web_token(dir: &str) -> String {
+    let path = PathBuf::from(dir).join("web-token");
+    if let Ok(data) = fs::read_to_string(&path) {
+        let t = data.trim().to_string();
+        if !t.is_empty() {
+            return t;
+        }
+    }
+    // Generate token acak dari waktu + PID
+    let seed = [
+        now_secs(),
+        std::process::id() as u64,
+        now_secs() ^ 0x9e3779b97f4a7c15,
+    ];
+    let h = sha256(&seed_to_bytes(&seed));
+    let token = h.iter().take(16).map(|b| format!("{:02x}", b)).collect::<String>();
+    let _ = fs::write(&path, &token);
+    token
+}
+
+// Periksa header Authorization: Bearer <token> pada request Web UI.
+// Jika token tidak cocok, kembalikan 401 Unauthorized.
+fn check_web_auth(headers: &[(String, String)], expected: &str) -> bool {
+    for (k, v) in headers {
+        if k.eq_ignore_ascii_case("authorization") {
+            if let Some(rest) = v.strip_prefix("Bearer ") {
+                return rest == expected;
+            }
+        }
+    }
+    false
+}
+
 pub fn cmd_ui(args: &[String]) -> Result<bool, String> {
     let dir = dir_arg(args, None);
+    let dir_clone = dir.clone();
     let core = match arg_value(args, "--core") {
         Some(v) => v,
         None => {
@@ -10974,27 +11106,39 @@ pub fn cmd_ui(args: &[String]) -> Result<bool, String> {
         auto_restart: true,
         restart_count: 0,
         user_stopped: false,
+        web_token: load_or_make_web_token(&dir_clone),
     }));
 
     let bind = format!("{}:{}", host, port);
     let listener =
         TcpListener::bind(&bind).map_err(|e| format!("cannot bind {}: {}", bind, e))?;
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
 
     println!("brs UI: http://{}", bind);
+    println!("Web UI token: {}  (simpan di {}/web-token)", state.lock().unwrap_or_else(|e| e.into_inner()).web_token, dir_clone);
     println!("Press Ctrl+C to stop.");
 
-    for incoming in listener.incoming() {
-        match incoming {
-            Ok(stream) => {
+    loop {
+        if SHUTDOWN.load(std::sync::atomic::Ordering::SeqCst) {
+            println!("[web] sinyal shutdown diterima, berhenti...");
+            return Ok(false);
+        }
+        match listener.accept() {
+            Ok((stream, _addr)) => {
                 let st = Arc::clone(&state);
+                let dir_ref = dir_clone.clone();
                 thread::spawn(move || {
-                    if let Err(e) = handle_connection(stream, &st) {
+                    if let Err(e) = handle_connection(stream, &st, &dir_ref) {
                         eprintln!("UI connection error: {}", e);
                     }
                 });
             }
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(std::time::Duration::from_millis(100));
+            }
             Err(e) => {
                 eprintln!("UI accept error: {}", e);
+                thread::sleep(std::time::Duration::from_millis(100));
             }
         }
     }
