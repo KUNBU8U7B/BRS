@@ -7829,9 +7829,13 @@ fn lock(state: &Arc<Mutex<TuiState>>) -> MutexGuard<'_, TuiState> {
 // memilih menu, yang masih tertinggal di buffer sebelum prompt teks).
 // Hanya buang hingga baris pertama (atau EOF), lalu hentikan: jawaban
 // prompt (nama world, dsb.) yang masih di buffer harus tetap tersedia.
+// Buang sisa input yang menempel di stdin (non-blocking: VMIN=0).
+// Dipanggil sebelum prompt agar tidak ada karakter lepas yang terbaca sebagai jawaban.
 fn drain_stdin() {
     use std::os::unix::io::AsRawFd as _;
     let fd = std::io::stdin().as_raw_fd();
+    // Non-blocking untuk durasi drain (VMIN=0, VTIME=0).
+    rawterm::set_vtime();
     let mut bb = [0u8; 1];
     loop {
         match winsz::read_byte(fd, &mut bb) {
@@ -7843,40 +7847,52 @@ fn drain_stdin() {
             }
         }
     }
+    // Kembalikan ke blocking 1 byte (VMIN=1) untuk pemakaian selanjutnya.
+    rawterm::set_raw();
 }
 
+// Baca input pengguna dalam raw mode (byte-per-byte), sehingga berfungsi
+// baik terminal dalam mode cooked maupun raw. Tidak pernah blokir menunggu
+// newline sebelum prompt tampil — drain_stdin sudah non-blocking di atas.
 fn prompt(label: &str) -> Option<String> {
-    drain_stdin();
+    use std::os::unix::io::AsRawFd as _;
+    let saved = rawterm::get();
+    rawterm::set_raw(); // VMIN=1: read_byte blokir 1 byte sampai ada input
+    drain_stdin();      // non-blocking: buang sisa input lama
     print!("{}", label);
     let _ = std::io::stdout().flush();
     let mut line = String::new();
-    loop {
+    let result = loop {
         let mut b = [0u8; 1];
-        match std::io::stdin().read(&mut b) {
-            Ok(0) => return None,
-            Ok(_) => {}
-            Err(_) => return None,
-        }
-        match b[0] {
-            b'\r' | b'\n' => {
-                println!();
-                return Some(line);
-            }
-            0x03 => return None,
-            0x7f | 0x08 => {
-                if line.pop().is_some() {
-                    print!("\u{8} \u{8}");
+        let fd = std::io::stdin().as_raw_fd();
+        match winsz::read_byte(fd, &mut b) {
+            0 | -1 => break None,
+            _ => match b[0] {
+                b'\r' | b'\n' => {
+                    println!();
+                    break Some(line);
+                }
+                0x03 => break None, // Ctrl-C
+                0x7f | 0x08 => {
+                    if line.pop().is_some() {
+                        print!("\u{8} \u{8}");
+                        let _ = std::io::stdout().flush();
+                    }
+                }
+                c if (0x20..0x7f).contains(&c) => {
+                    line.push(c as char);
+                    print!("{}", c as char);
                     let _ = std::io::stdout().flush();
                 }
-            }
-            c if (0x20..0x7f).contains(&c) => {
-                line.push(c as char);
-                print!("{}", c as char);
-                let _ = std::io::stdout().flush();
-            }
-            _ => {}
+                _ => {}
+            },
         }
+    };
+    // Kembalikan mode terminal asli (cooked) sebelum kembali ke loop TUI.
+    if let Some(s) = saved {
+        rawterm::restore(&s);
     }
+    result
 }
 
 fn push_log(logs: &Arc<Mutex<Vec<String>>>, line: String) {
