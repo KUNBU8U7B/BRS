@@ -971,6 +971,15 @@ fn cmd_init(args: &[String]) -> Result<bool, String> {
     fs::create_dir_all(&world).map_err(|e| format!("{}: {}", world.display(), e))?;
     write_file(&world.join("levelname.txt"), name.as_bytes())?;
 
+    // Buat level.dat minimal (NBT compound kosong) agar world dikenali oleh server
+    let level_dat = world.join("level.dat");
+    if !level_dat.is_file() {
+        let root = Tag::new(10); // compound kosong
+        if let Err(e) = write_level_dat(&level_dat, 1, &root) {
+            eprintln!("peringatan: gagal membuat level.dat: {}", e);
+        }
+    }
+
     for sub in [
         "behavior_packs",
         "resource_packs",

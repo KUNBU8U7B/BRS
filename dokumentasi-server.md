@@ -3209,7 +3209,31 @@ Sebelumnya, fungsi `drain_stdin()` di TUI membuang **semua** input stdin hingga 
 **Perbaikan:**
 - `drain_stdin()` sekarang hanya buang hingga karakter baris pertama (`\n` atau `\r`) ditemukan, lalu berhenti. Jawaban prompt berikutnya tetap tersedia di buffer.
 
-### XXXI.25.6 Daftar Perubahan Ringkas
+### XXXI.25.6 `cmd_init` sekarang membuat `level.dat` minimal
+
+Sebelumnya, `brs init` hanya membuat folder world dan `levelname.txt`, tetapi **tidak membuat `level.dat`**. Akibatnya:
+
+1. `brs worlds` menampilkan "no worlds found" meski folder world sudah ada
+2. `brs harden`, `brs backup`, `brs export` gagal dengan error "No such file or directory" pada `level.dat`
+3. Server core tidak mengidentifikasi world yang benar, sehingga klien Minecraft Bedrock tidak dapat join
+
+**Perbaikan:**
+- Setelah membuat folder `worlds/<nama>/` dan `levelname.txt`, `cmd_init` sekarang juga membuat `level.dat` minimal (NBT compound kosong) menggunakan fungsi `write_level_dat` yang sudah ada.
+- Jika `level.dat` sudah ada, tidak ditimpa.
+
+**Lokasi kode:** `brserver/src/main.rs`, fungsi `cmd_init`, setelah pembuatan `levelname.txt`.
+
+**Hasil uji:**
+| Uji | Sebelum | Sesudah |
+|-----|---------|---------|
+| `init` membuat `level.dat` | ❌ Tidak ada | ✅ Ada |
+| `worlds()` menemukan world baru | ❌ "no worlds found" | ✅ Ditemukan |
+| `harden` pada world baru | ❌ Error file not found | ✅ Berhasil |
+| `backup` world baru | ❌ Gagal | ✅ Berhasil |
+| `export` world baru | ❌ Gagal | ✅ Berhasil |
+| Unit tests (`cargo test`) | 9/9 lolos | 9/9 lolos (tidak ada regresi) |
+
+### XXXI.25.7 Daftar Perubahan Ringkas
 
 | Fitur | Sebelum | Sesudah |
 |-------|---------|---------|
@@ -3219,6 +3243,7 @@ Sebelumnya, fungsi `drain_stdin()` di TUI membuang **semua** input stdin hingga 
 | Parameter world | Tidak divalidasi | Divalidasi path traversal |
 | Paket UDP | Tidak terbatas | Maks 65507 byte |
 | TUI `prompt()` | Membuang semua input buffer | Hanya buang hingga baris pertama |
+| `cmd_init` membuat `level.dat` | Tidak membuat `level.dat` | Membuat NBT compound kosong |
 
 ---
 
