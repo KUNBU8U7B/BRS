@@ -6384,18 +6384,19 @@ fn oak_tree_cells() -> Vec<(usize, u32)> {
     let mut cells = vec![];
     let log: u32 = 1; // indeks palet oak_log
     let leaf: u32 = 2; // indeks palet oak_leaves
-    for y in 64..=69 {
+    // Section 8: Y absolut 64..79, relatif Y = absolut - 64 (0..15).
+    for y in 0..=5 { // relatif 0..5 (absolut 64..69) = batang pohon
         cells.push((cell_index(4, y, 4), log));
     }
-    // daun lapis atas y=70, blok 3x3
+    // daun lapis atas y=70 -> relatif 6, blok 3x3
     for x in 3..=5 {
         for z in 3..=5 {
-            cells.push((cell_index(x, 70, z), leaf));
+            cells.push((cell_index(x, 6, z), leaf));
         }
     }
-    // daun di bawah y=69, sudut-sudut
+    // daun di bawah y=69 -> relatif 5, sudut-sudut
     for (x, z) in [(3, 3), (3, 5), (5, 3), (5, 5)] {
-        cells.push((cell_index(x, 69, z), leaf));
+        cells.push((cell_index(x, 5, z), leaf));
     }
     cells
 }
@@ -8415,7 +8416,14 @@ fn tui_new_world(state: &Arc<Mutex<TuiState>>) {
         args.push("--seed".to_string());
         args.push(seed);
     }
-    let _ = cmd_init(&args);
+    match cmd_init(&args) {
+        Ok(_) => {}
+        Err(e) => {
+            let mut st = lock(state);
+            st.message = format!("gagal membuat world: {}", e);
+            return;
+        }
+    }
 
     if hardcore {
         let world_dir = std::path::PathBuf::from(&dir)
@@ -8707,13 +8715,18 @@ fn read_key(raw: &Option<[u8; 128]>) -> Option<String> {
                 return Some((c as char).to_string().to_lowercase())
             }
             0x1b => {
-                // ESC [ ... ; kelanjutannya bisa mouse SGR ("[<b;x;yM") atau panah arah
+                // ESC [ ... ; VTIME singkat agar ESC tunggal tidak blokir selamanya
                 use std::os::unix::io::AsRawFd;
                 let fd = std::io::stdin().as_raw_fd();
+                // Non-blocking sementara: deteksi apakah ada byte berikutnya
+                rawterm::set_vtime();
                 let mut b1 = [0u8; 1];
                 if winsz::read_byte(fd, &mut b1) <= 0 {
-                    return Some("tick".to_string());
+                    rawterm::set_raw();
+                    return Some("esc".to_string()); // ESC ditekan sendiri
                 }
+                // Ada data berikutnya: kembali ke blocking untuk sisa sequence
+                rawterm::set_raw();
                 if b1[0] != b'[' && b1[0] != b'O' {
                     return Some("esc".to_string());
                 }
