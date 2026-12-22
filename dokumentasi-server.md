@@ -2302,14 +2302,14 @@ Urutan ini mengikuti skema paket `proto.yml` versi 1.26.60 (protocol 2225):
 | 6 | `ResourcePackClientResponse` (baca dari klien) | 8 | `varint` status + string |
 | 7 | `ResourcePackStack` | 7 | bool + array pack kosong + versi game + experiments |
 | 8 | `StartGame` | 11 | entity/runtime id, gamemode, posisi, `LevelSettings` 51 field |
-| 9 | `ItemRegistry` | 162 | array item (kosong sementara) |
+| 9 | `ItemRegistry` | 162 | array item terisi (air, stone, dirt, grass_block, oak_log, oak_leaves, oak_sapling, cobblestone) dengan runtime id sesuai protokol |
 | 10 | `GameRulesChanged` | 72 | `GameRuleI32[]` (nama, editable, tipe, nilai) |
 | 11 | `AvailableEntityIdentifiers` | 119 | NBT jaringan `{"idlist":[...]}` |
 | 12 | `DimensionData` | 180 | definisi Overworld (minY, height, generator, dll) |
 | 13 | `BiomeDefinitionList` | 122 | biome `plains` + string list |
 | 14 | `VoxelShapes` | 337 | array kosong + count `lu16` |
 | 15 | `JigsawStructureData` | 313 | NBT jaringan kosong |
-| 16 | `LevelChunk` | 58 | chunk (0,0): 9 seksi udara + lantai batu + biome |
+| 16 | `LevelChunk` | 58 | chunk (0,0): 9 seksi, section 7 lantai batu (uniform), section 8 udara+paletted pohon ok (batang+daun), biome plains |
 | 17 | `NetworkChunkPublisherUpdate` | 121 | posisi + radius (dalam blok) |
 | 18 | `PlayStatus` | 2 | status `3` = PlayerSpawn |
 | 19 | `SetLocalPlayerAsInitialized` | 113 | runtime entity id pemain |
@@ -3282,7 +3282,7 @@ Silakan buka **Issue** untuk laporan bug atau fitur, dan **Pull Request** untuk 
 ## Batasan yang Jujur
 
 * **Belum diuji join dengan MCPE asli sampai masuk dunia penuh** — protokol login sudah terverifikasi melalui alat uji (probe) sendiri, tetapi belum dicoba langsung dari aplikasi Minecraft Bedrock di HP.
-* **ItemRegistry masih minimal** (kosong). Terrain saat ini chunk datar sederhana (udara + lantai batu).
+* **ItemRegistry telah diisi** (8 entitas blok/item sesuai protokol). Terrain saat ini chunk datar: section 7 lantai batu, section 8 udara + pohon ok kecil (batang + daun) di tengah chunk.
 * **WebRTC relay/TURN belum ada**. Koneksi dari internet sangat bergantung pada NAT/port forward yang benar. Jika operator pakai CGNAT, join dari luar tidak akan bekerja tanpa VPS/relay.
 * **Tidak ada dependensi pihak ketiga** — semua protokol dikembangkan sendiri dari analisa statis APK dan skema protokol publik, bukan dicopy dari BDS atau Basalt.
 * **TUI dan Web UI memerlukan terminal asli** — di lingkungan non-TTY (pipe, script, beberapa emulator), TUI tidak dapat mengaktifkan mode raw terminal dan akan keluar segera. Gunakan `brs core` atau `brs web` secara terpisah untuk penggunaan non-interaktif.

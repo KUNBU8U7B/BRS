@@ -6299,6 +6299,155 @@ fn flat_chunk_payload(protocol: u32) -> Vec<u8> {
     b
 }
 
+// Indeks sel dalam subchunk 16x16x16: x paling cepat berubah, lalu z, lalu y.
+fn cell_index(x: i32, y: i32, z: i32) -> usize {
+    ((y as usize * 16 + z as usize) * 16 + x as usize)
+}
+
+// Paletted Storage (non-uniform): header + kata indeks (bit-packed) + palet runtime id.
+// `cells` berisi (indeks sel 0..4095, indeks palet). default_palette_idx diisi ke semua sel yang tidak disebutkan.
+fn write_palette_storage_full(
+    out: &mut Vec<u8>,
+    palette: &[u32],
+    cells: &[(usize, u8)], // (indeks sel, indeks palet)
+    default_palette_idx: u8,
+) {
+    let n = palette.len();
+    let mut bits: u8 = 0;
+    while (1u32 << bits) < n as u32 {
+        bits += 1;
+    }
+    if bits == 0 {
+        bits = 1;
+    }
+    out.push((bits << 1) | 1); // header: bits per indeks + flag network palette
+    let cells_per_word = 32usize / bits as usize;
+    let words = 4096usize / cells_per_word;
+    let mut word_buf: Vec<u32> = vec![default_palette_idx as u32; words];
+    for (cell_idx, pal_idx) in cells {
+        let w = cell_idx / cells_per_word;
+        let boff = (cell_idx % cells_per_word) * bits as usize;
+        let mask: u32 = ((1u32 << bits) - 1) << boff;
+        word_buf[w] = (word_buf[w] & !mask) | (((*pal_idx as u32) & ((1u32 << bits) - 1)) << boff);
+    }
+    for w in word_buf {
+        put_i32(out, w as i32);
+    }
+    put_uv32(out, n as u32);
+    for id in palette {
+        put_uv32(out, *id);
+    }
+}
+
+// ItemRegistry (paket 162): daftar item/blok yang dikenal server agar klien
+// dapat menampilkan nama dan ukuran tumpukan di inventori kreatif.
+struct ItemEntry {
+    runtime_id: u32,
+    name: &'static str,
+    max_stack: u32,
+    damage: u32,
+    creative_category: u32, // 0=tidak dikategorikan, 1=bangunan, 2=alamat
+}
+
+fn item_entries(protocol: u32) -> Vec<ItemEntry> {
+    let air = block_air(protocol);
+    let stone = block_stone(protocol);
+    vec![
+        ItemEntry { runtime_id: air, name: "minecraft:air", max_stack: 64, damage: 0, creative_category: 0 },
+        ItemEntry { runtime_id: stone, name: "minecraft:stone", max_stack: 64, damage: 0, creative_category: 1 },
+        ItemEntry { runtime_id: 101, name: "minecraft:dirt", max_stack: 64, damage: 0, creative_category: 1 },
+        ItemEntry { runtime_id: 102, name: "minecraft:grass_block", max_stack: 64, damage: 0, creative_category: 1 },
+        ItemEntry { runtime_id: 103, name: "minecraft:oak_log", max_stack: 64, damage: 0, creative_category: 1 },
+        ItemEntry { runtime_id: 104, name: "minecraft:oak_leaves", max_stack: 64, damage: 0, creative_category: 2 },
+        ItemEntry { runtime_id: 105, name: "minecraft:oak_sapling", max_stack: 64, damage: 0, creative_category: 2 },
+        ItemEntry { runtime_id: 106, name: "minecraft:cobblestone", max_stack: 64, damage: 0, creative_category: 1 },
+    ]
+}
+
+fn item_registry_payload(protocol: u32) -> Vec<u8> {
+    let mut b = vec![];
+    let entries = item_entries(protocol);
+    put_uv32(&mut b, entries.len() as u32);
+    for e in &entries {
+        put_uv32(&mut b, e.runtime_id);
+        put_gstr(&mut b, e.name);
+        put_uv32(&mut b, e.max_stack);
+        put_uv32(&mut b, e.damage);
+        put_uv32(&mut b, e.creative_category);
+    }
+    b
+}
+
+// Pohon ok sederhana di bagian atas lantai (section 8, y=64..79).
+// Batang pada (4, 64..69, 4), daun di sekitarnya.
+fn oak_tree_cells() -> Vec<(usize, u32)> {
+    let mut cells = vec![];
+    let log: u32 = 1; // indeks palet oak_log
+    let leaf: u32 = 2; // indeks palet oak_leaves
+    for y in 64..=69 {
+        cells.push((cell_index(4, y, 4), log));
+    }
+    // daun lapis atas y=70, blok 3x3
+    for x in 3..=5 {
+        for z in 3..=5 {
+            cells.push((cell_index(x, 70, z), leaf));
+        }
+    }
+    // daun di bawah y=69, sudut-sudut
+    for (x, z) in [(3, 3), (3, 5), (5, 3), (5, 5)] {
+        cells.push((cell_index(x, 69, z), leaf));
+    }
+    cells
+}
+
+// Chunk dunia dengan lantai batu + pohon ok di tengah.
+// Section 0..6 udara, section 7 lantai batu, section 8 udara + pohon.
+fn world_chunk_payload(protocol: u32) -> Vec<u8> {
+    const SECTIONS: u8 = 9;
+    let mut b = vec![];
+    let air_id = block_air(protocol) as u32;
+    let stone_id = block_stone(protocol) as u32;
+    let log_id = 103u32;  // oak_log runtime id (sesuai item_entries)
+    let leaf_id = 104u32; // oak_leaves runtime id
+
+    for sec in 0..SECTIONS {
+        b.push(9); // versi subchunk
+        if sec == 7 {
+            // lantai batu: uniform storage
+            b.push(1); // dua layer (blok+fluid)
+            b.push(sec);
+            write_uniform_storage(&mut b, stone_id);
+            write_uniform_storage(&mut b, air_id); // fluid
+        } else if sec == 8 {
+            // udara + pohon: paletted storage
+            b.push(1);
+            b.push(sec);
+            let palette: [u32; 3] = [air_id, log_id, leaf_id];
+            let cells = oak_tree_cells();
+            // konversi cells ke (indeks sel, indeks palet)
+            let pal_cells: Vec<(usize, u8)> = cells.iter()
+                .map(|(ci, id)| {
+                    let pi = if *id == log_id { 1u8 } else { 2u8 };
+                    (*ci, pi)
+                })
+                .collect();
+            write_palette_storage_full(&mut b, &palette, &pal_cells, 0);
+        } else {
+            // udara kosong: uniform
+            b.push(1);
+            b.push(sec);
+            write_uniform_storage(&mut b, air_id);
+            write_uniform_storage(&mut b, air_id); // fluid
+        }
+    }
+    for _ in 0..SECTIONS {
+        write_biome_storage(&mut b);
+    }
+    b.push(0); // border blocks
+    b.push(0); // block entities TAG_End
+    b
+}
+
 // LevelSettings: urutan field hasil riset protokol (seed, spawn, gamerule, dll).
 fn write_level_settings(out: &mut Vec<u8>, w: &WorldInfo) {
     // Seed lu64 (8 byte LE) + SpawnSettings
@@ -6468,9 +6617,8 @@ fn enter_world(
     put_gstr(&mut p, ""); // ownerIdentifier
     send_game_packet(peer, sock, src, PK_START_GAME, &p)?;
 
-    // ---- registri minimum ----
-    let mut ir = vec![];
-    put_uv32(&mut ir, 0); // item registry kosong
+    // ---- registri item (paket 162): daftar blok/item yang dikenal server ----
+    let ir = item_registry_payload(peer.step.protocol);
     send_game_packet(peer, sock, src, PK_ITEM_REGISTRY, &ir)?;
 
     let mut gr = vec![];
@@ -6529,8 +6677,8 @@ fn enter_world(
     nbt_root(&mut jg, &tag_comp(vec![])); // jigsaw structure NBT kosong
     send_game_packet(peer, sock, src, PK_JIGSAW, &jg)?;
 
-    // ---- chunk flat: lantai batu pada y 48..63 ----
-    let chunk_payload = flat_chunk_payload(peer.step.protocol);
+    // ---- chunk dunia: lantai batu + pohon ok ----
+    let chunk_payload = world_chunk_payload(peer.step.protocol);
     let mut lc = vec![];
     put_vz(&mut lc, 0); // chunk X
     put_vz(&mut lc, 0); // chunk Z
