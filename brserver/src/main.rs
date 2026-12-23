@@ -4786,7 +4786,7 @@ pub fn client_hello(ctx: &mut DtlsCtx) -> Vec<u8> {
     b.push(1);
     b.push(0);
     let mut ext = vec![];
-    let mut groups = vec![0x00, 0x17];
+    let groups = vec![0x00, 0x17];
     let gp = {
         let mut v = vec![];
         v.extend_from_slice(&(groups.len() as u16).to_be_bytes());
@@ -4796,7 +4796,7 @@ pub fn client_hello(ctx: &mut DtlsCtx) -> Vec<u8> {
     ext.extend_from_slice(&0x000au16.to_be_bytes());
     ext.extend_from_slice(&(gp.len() as u16).to_be_bytes());
     ext.extend_from_slice(&gp);
-    let mut ecpf = vec![0u8, 1u8, 0u8];
+    let ecpf = vec![0u8, 1u8, 0u8];
     ext.extend_from_slice(&0x000bu16.to_be_bytes());
     ext.extend_from_slice(&(ecpf.len() as u16).to_be_bytes());
     ext.extend_from_slice(&ecpf);
@@ -5496,7 +5496,7 @@ impl SctpPeer {
     }
 
     pub fn heartbeat_chunk() -> Vec<u8> {
-        let mut info = vec![0u8; 0];
+        let info = vec![0u8; 0];
         let mut pb = vec![];
         sctp_put16(&mut pb, 1); // parameter heartbeat info
         sctp_put16(&mut pb, ((4 + info.len() + 3) / 4 * 4) as u16);
@@ -5618,7 +5618,7 @@ impl SctpPeer {
                 }
                 CHUNK_SACK => {}
                 CHUNK_HEARTBEAT => {
-                    let mut info = vec![];
+                    let info = vec![];
                     let mut pb = vec![];
                     sctp_put16(&mut pb, 1);
                     sctp_put16(&mut pb, ((4 + info.len() + 3) / 4 * 4) as u16);
@@ -6594,7 +6594,7 @@ fn flat_chunk_payload(protocol: u32) -> Vec<u8> {
 
 // Indeks sel dalam subchunk 16x16x16: x paling cepat berubah, lalu z, lalu y.
 fn cell_index(x: i32, y: i32, z: i32) -> usize {
-    ((y as usize * 16 + z as usize) * 16 + x as usize)
+    (y as usize * 16 + z as usize) * 16 + x as usize
 }
 
 // Paletted Storage (non-uniform): header + kata indeks (bit-packed) + palet runtime id.
@@ -7205,9 +7205,8 @@ fn game_handle(
         }
         PK_TEXT => {
             // needs_translation | category | type | source/message | xuid | platform | filtered
-            let mut pos = 0usize;
+            let mut pos = 3usize;
             if payload.len() > 3 {
-                pos = 3;
                 let _source = get_gstr(payload, &mut pos).unwrap_or_default();
                 if let Some(msg) = get_gstr(payload, &mut pos) {
                     if !msg.is_empty() {
@@ -8563,7 +8562,7 @@ fn monitor_server(state: &Arc<Mutex<TuiState>>) {
                     {
                         Ok(mut child) => {
                             let pid = child.id();
-                            let mut stdin = child.stdin.take();
+                            let stdin = child.stdin.take();
                             if let Some(out) = child.stdout.take() {
                                 spawn_log_reader(std::sync::Arc::clone(&logs), out);
                             }
@@ -8648,7 +8647,7 @@ fn tui_start_server(state: &Arc<Mutex<TuiState>>) {
     match cmd.spawn() {
         Ok(mut child) => {
             let pid = child.id();
-            let mut stdin = child.stdin.take();
+            let stdin = child.stdin.take();
             if let Some(out) = child.stdout.take() {
                 spawn_log_reader(Arc::clone(&logs), out);
             }
@@ -9962,7 +9961,7 @@ fn tui_world_key(key: &str, state: &Arc<Mutex<TuiState>>) -> bool {
                     .file_name()
                     .map(|v| v.to_string_lossy().to_string())
                     .unwrap_or_default();
-                let mut args = vec!["--dir".to_string(), dir.clone(), "--world".to_string(), folder.clone()];
+                let args = vec!["--dir".to_string(), dir.clone(), "--world".to_string(), folder.clone()];
                 let msg = match key {
                     "1" | "enter" => {
                         let _ = cmd_harden(&args);
@@ -10688,7 +10687,7 @@ fn ui_monitor_server(state: &Arc<Mutex<UiState>>) {
                     {
                         Ok(mut child) => {
                             let pid = child.id();
-                            let mut stdin = child.stdin.take();
+                            let stdin = child.stdin.take();
                             if let Some(out) = child.stdout.take() {
                                 ui_spawn_log_reader(std::sync::Arc::clone(&logs), out);
                             }
@@ -10767,7 +10766,7 @@ fn ui_run_server(state: &Arc<Mutex<UiState>>) -> Result<(), String> {
         match cmd.spawn() {
             Ok(mut child) => {
                 let pid = child.id();
-                let mut stdin = child.stdin.take();
+                let stdin = child.stdin.take();
                 if let Some(out) = child.stdout.take() {
                     ui_spawn_log_reader(Arc::clone(&logs), out);
                 }
