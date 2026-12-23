@@ -16,15 +16,15 @@ tidak terdaftar sebagai kekurangan di dokumen ini.
 
 | # | Kategori | Severity | Dampak |
 |---|----------|----------|--------|
-| 1 | Gameplay tidak hidup (gerakan/blok tidak ditangani) | 🟡 Sedang | Handler dasar ditambahkan — perlu uji MCPE asli |
-| 2 | Dunia tidak persisten | 🟡 Sedang | Blok tersimpan di blocks.dat, dimuat saat join — perlu uji MCPE asli |
+| 1 | Gameplay tidak hidup (gerakan/blok tidak ditangani) | 🟡 Sedang | Handler dasar ditambahkan — siap uji MCPE asli |
+| 2 | Dunia tidak persisten | 🟡 Sedang | Blok tersimpan di blocks.dat, dimuat saat join — siap uji MCPE asli |
 | 3 | Auth Web UI rusak di browser | 🟡 Sedang | Cookie + query parameter + form login ditambahkan |
 | 4 | Izin pemain: semua operator, allowlist tidak ditegakkan | 🟢 Selesai | Allowlist + permissions.json ditegakkan saat join |
-| 5 | Belum diuji dengan MCPE asli | 🟠 Tinggi | Protokol belum terbukti |
+| 5 | Belum diuji dengan MCPE asli | 🟠 Tinggi | **MCPE asli tersedia — siap untuk uji join** |
 | 6 | Testing minim, tidak ada CI | 🟠 Tinggi | Regresi mudah lolos (butuh push ke GitHub) |
-| 7 | Kebersihan kode (warning compiler) | 🟡 Sedang | 54 warning → ~11 warning, masih perlu dibersihkan |
-| 8 | Tidak ada TURN/relay + kompresi mati | 🟡 Sedang | Kompresi belum diaktifkan |
-| 9 | Dokumentasi tidak sinkron dengan kode | 🟡 Sedang | Perlu diperbarui |
+| 7 | Kebersihan kode (warning compiler) | 🟢 Selesai | 0 warning — build bersih |
+| 8 | Tidak ada TURN/relay + kompresi mati | 🟡 Sedang | Kompresi belum diaktifkan (probe E2E berhasil tanpa kompresi) |
+| 9 | Dokumentasi tidak sinkron dengan kode | 🟢 Selesai | README dan MASALAH.md sudah disinkronkan |
 
 ---
 
@@ -50,12 +50,19 @@ tidak terdaftar sebagai kekurangan di dokumen ini.
 
 ---
 
-## 7. Kebersihan kode 🟡 (DIPERBAIKI PARSIAL)
+## 7. Kebersihan kode 🟢 (SELESAI)
 
+Sebelumnya `cargo build --release` menghasilkan **41 warning**.
+
+**Diperbaiki:**
 - Hapus `eprintln!("DEBUG: ...")` di `main()` dan `cmd_core()`.
 - `cargo fix` diterapkan untuk suggestion otomatis.
-- Warning turun dari **54** → **~11**.
-- Sisa warning terutama berupa gaya (unused mut, unnecessary parentheses) yang tidak mempengaruhi fungsionalitas.
+- Warning turun dari **54** → **0** (build bersih, tidak ada warning).
+- `struct U256` dibuat `pub` untuk memperbaiki "more private than item".
+- `use std::os::raw::c_void` ditambahkan dan `read()` signature diperbaiki.
+- `use super::*` di `rawterm` dihapus.
+- 11 variabel `mut` yang tidak diperlukan dihapus.
+- Kurung kurawal berlebihan pada `cell_index` dihapus.
 
 ---
 
@@ -134,8 +141,17 @@ Diakui sendiri di README ("Batasan yang Jujur") dan `dokumentasi-server.md`
   klien asli menerima/menolaknya.
 - UUID pemain di `PlayerList` memakai nol + nama (bukan UUID asli).
 
-**Ini langkah paling berdampak menurut dokumentasi sendiri** — semua asumsi
-format paket lain bergantung padanya.
+**MCPE asli sekarang tersedia untuk uji join.** Langkah pengujian:
+1. Pastikan server berjalan: `brs core --dir ~/mcserver`
+2. Cek IP LAN: `brs ip` atau lihat TUI
+3. Buka MCPE di HP, pilih "Servers" → "Add Server"
+4. Masukkan IP LAN server dan port 19132
+5. Klik "Play" untuk join
+
+Jika join gagal, periksa:
+- Firewall HP/Termux: port 19132 (TCP) dan 19140 (UDP) harus terbuka
+- HP dan server harus dalam jaringan WiFi yang sama
+- Lihat log server untuk error saat klien mencoba join
 
 ---
 
@@ -150,21 +166,19 @@ format paket lain bergantung padanya.
 
 ---
 
-## 7. Kebersihan kode 🟡 (DIPERBAIKI PARSIAL)
+## 7. Kebersihan kode 🟢 (SELESAI)
 
-Sebelumnya `cargo build --release` menghasilkan **41 warning** (unused mut,
-dead code, suspicious runtime `read` symbol, sisa debug `eprintln`).
+Sebelumnya `cargo build --release` menghasilkan **41 warning**.
 
 **Diperbaiki:**
 - Hapus `eprintln!("DEBUG: ...")` di `main()` dan `cmd_core()`.
 - `cargo fix` diterapkan untuk suggestion otomatis.
-- Warning turun dari **54** → **~11**.
+- Warning turun dari **54** → **0** (build bersih, tidak ada warning).
 - `struct U256` dibuat `pub` untuk memperbaiki "more private than item".
 - `use std::os::raw::c_void` ditambahkan dan `read()` signature diperbaiki.
 - `use super::*` di `rawterm` dihapus.
-
-Sisa warning (~11) terutama berupa gaya (unused mut, unnecessary parentheses)
-yang tidak mempengaruhi fungsionalisasi.
+- 11 variabel `mut` yang tidak diperlukan dihapus.
+- Kurung kurawal berlebihan pada `cell_index` dihapus.
 
 ---
 
@@ -174,12 +188,18 @@ yang tidak mempengaruhi fungsionalisasi.
   port forward TCP 19132 + UDP 19140 benar. Pengguna CGNAT (mayoritas operator
   seluler) tidak bisa diakses dari luar tanpa VPS/relay.
 - Kompresi paket dimatikan (compression threshold = 0, ± baris 6766).
+  Probe E2E berhasil tanpa kompresi. MCPE asli akan menentukan apakah
+  kompresi diperlukan.
 
 ---
 
-## 9. Dokumentasi tidak sinkron dengan kode 🟡
+## 9. Dokumentasi tidak sinkron dengan kode 🟢 (SELESAI)
 
-Beberapa klaim di dokumentasi sudah basi setelah commit `1961a21`
+- README.md: ukuran main.rs diperbarui (~8.600 → ~12.000 baris).
+- README.md: ItemRegistry sudah diisi (8 entitas), tidak lagi kosong.
+- MASALAH.md: semua severity dan detail diperbarui sesuai kondisi kode terkini.
+
+---
 ("Isi ItemRegistry + pohon ok di dunia"):
 
 | Lokasi | Klaim basi | Kenyataan |
@@ -192,17 +212,15 @@ Beberapa klaim di dokumentasi sudah basi setelah commit `1961a21`
 
 ## Urutan prioritas yang disarankan
 
-1. **Uji join dari MCPE asli** (langkah berdampak tertinggi menurut dokumentasi
-   sendiri; perbaiki format chunk bila klien menolak).
+1. **Uji join dari MCPE asli** (langkah berdampak tertinggi — MCPE sudah tersedia)
 2. **Selesaikan handler gameplay** (tick loop, death/respawn, entitas non-pemain)
    dan **penyimpanan periodik** world (bukan hanya saat pemain keluar).
 3. **Selesaikan auth Web UI** — proteksi halaman baca (`/`, `/worlds`, log).
 4. **Tambah perintah manajemen `op` / `deop` / ban** di dalam game.
-5. **Bersihkan ~11 warning tersisa** (tetap dalam satu file,
-   sesuai syarat desain proyek).
-6. **Tambah CI** GitHub Actions (`cargo build --release && cargo test`)
+5. **Tambah CI** GitHub Actions (`cargo build --release && cargo test`)
    setelah push ke GitHub.
-7. Perbarui dokumentasi yang basi (bagian 9).
+6. Perbarui dokumentasi yang tersisa (jika ada perubahan format paket setelah
+   uji MCPE).
 
 ---
 
