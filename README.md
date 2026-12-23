@@ -37,8 +37,7 @@ Pilih salah satu:
 ~/.brs
 
 # Atau dengan alias (setelah ditambahkan ke ~/.bashrc):
-brs         # core server langsung (tanpa argumen)
-brs c       # juga core server (eksplisit)
+brs c
 
 # Opsi B: TUI saja
 brs t

@@ -740,17 +740,21 @@ fn cmd_ip(args: &[String]) -> Result<bool, String> {
 // Web UI tetap bisa diakses browser di <IP-LAN>:port sambil TUI jalan.
 fn cmd_all(args: &[String]) -> Result<bool, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = dir_arg(&[], None);
     let ip = find_lan_ip();
-    let mut web = Command::new(exe)
-        .arg("ui")
+    let mut core = Command::new(exe)
+        .arg("core")
+        .arg("--dir")
+        .arg(&dir)
         .spawn()
-        .map_err(|e| format!("gagal menjalankan web UI: {}", e))?;
-    println!("[panel] TUI + Web UI aktif");
-    println!("[panel] Web UI: http://{}:19131", ip);
-    let r = cmd_tui(&[]);
-    // TUI ditutup -> tutup web UI juga (server yang jalan dari TUI dibiarkan).
-    let _ = web.kill();
-    let _ = web.wait();
+        .map_err(|e| format!("gagal menjalankan core server: {}", e))?;
+    println!("[panel] Core server + TUI aktif untuk {}", dir);
+    println!("[panel] Core: TCP 19132 + UDP 19140");
+    println!("[panel] Web UI: http://{}:19131 (jalankan 'brs w' terpisah)", ip);
+    let r = cmd_tui(&["--dir".to_string(), dir]);
+    // TUI ditutup -> matikan core server juga.
+    let _ = core.kill();
+    let _ = core.wait();
     r
 }
 
@@ -1814,7 +1818,19 @@ fn cmd_worlds(args: &[String]) -> Result<bool, String> {
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
-        // Tanpa argumen: jalankan core server langsung (untuk MCPE join).
+        // Tanpa argumen: TUI kalau ada terminal, kalau tidak jalankan server.
+        use std::io::IsTerminal as _IsTerminal;
+        let interactive = _IsTerminal::is_terminal(&std::io::stdout())
+            || _IsTerminal::is_terminal(&std::io::stdin());
+        if interactive {
+            return match cmd_tui(&[]) {
+                Ok(_) => {}
+                Err(e) => {
+                    eprintln!("error: {}", e);
+                    std::process::exit(1);
+                }
+            };
+        }
         return match cmd_core(&[]) {
             Ok(_) => {}
             Err(e) => {
