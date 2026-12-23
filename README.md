@@ -33,20 +33,20 @@ Biner hasil: `brserver/target/release/brs`
 Pilih salah satu:
 
 ```sh
-# Opsi A: TUI + Web UI sekaligus (paling direkomendasikan)
+# Opsi A: Core server langsung (tanpa TUI/Web UI)
 ~/.brs
 
 # Atau dengan alias (setelah ditambahkan ke ~/.bashrc):
-brs all
-
-# Opsi B: Server langsung tanpa TUI
 brs c
 
-# Opsi C: TUI saja
+# Opsi B: TUI saja
 brs t
 
-# Opsi D: Web UI saja
+# Opsi C: Web UI saja
 brs w
+
+# Opsi D: TUI + Web UI sekaligus
+brs all
 ```
 
 Folder server otomatis dipakai: **`~/mcserver`** (world `worlds/world/level.dat`,
@@ -185,7 +185,7 @@ Edit dengan `nano ~/mcserver/server.properties` lalu simpan (Ctrl+O, Enter, Ctrl
 
 ## TUI (Tampilan Penuh Layar)
 
-Jalankan: `~/.brs` atau `brs t`.
+Jalankan TUI: `brs t` atau `brs tui`. Jalankan core server: `~/.brs`.
 
 Tampilan berisi kotak:
 * **HEADER** — nama, versi, protokol, pemain online, uptime
@@ -220,7 +220,7 @@ Tampilan berisi kotak:
 
 ### Contoh Alur TUI
 
-1. `~/.brs` → TUI terbuka.
+1. `brs t` → TUI terbuka. (Atau `~/.brs` untuk langsung menjalankan core server.)
 2. Tekan `1` → server mulai jalan (Status RUNNING).
 3. Tekan `2` → Web UI nyala di `http://192.168.1.2:19131`.
 4. Tekan `o` → pilih world → `s` → jadikan world aktif.
@@ -333,7 +333,7 @@ yang berubah-ubah.
 
 ### B. Cara Masukkan DDNS Lewat TUI
 
-Jalankan TUI: `~/.brs` atau `brs t`.
+Jalankan TUI: `brs t` atau `brs tui`.
 
 1. Tekan tombol **`b`** (buka menu DDNS).
 2. Layar akan menampilkan:
