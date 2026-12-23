@@ -737,23 +737,15 @@ fn cmd_ip(args: &[String]) -> Result<bool, String> {
 // Di TUI: start/stop server, buat world, harden, export, backup, dll.
 // Web UI tetap bisa diakses browser di <IP-LAN>:port sambil TUI jalan.
 fn cmd_all(args: &[String]) -> Result<bool, String> {
-    let dir = dir_arg(args, None);
-    let web_port = get_int_ui(args, "--web-port", 19131);
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let ip = find_lan_ip();
     let mut web = Command::new(exe)
         .arg("ui")
-        .arg("--dir")
-        .arg(&dir)
-        .arg("--host")
-        .arg("0.0.0.0")
-        .arg("--port")
-        .arg(web_port.to_string())
         .spawn()
         .map_err(|e| format!("gagal menjalankan web UI: {}", e))?;
-    println!("[panel] TUI + Web UI aktif untuk {}", dir);
-    println!("[panel] Web UI: http://{}:{}", ip, web_port);
-    let r = cmd_tui(&["--dir".to_string(), dir]);
+    println!("[panel] TUI + Web UI aktif");
+    println!("[panel] Web UI: http://{}:19131", ip);
+    let r = cmd_tui(&[]);
     // TUI ditutup -> tutup web UI juga (server yang jalan dari TUI dibiarkan).
     let _ = web.kill();
     let _ = web.wait();
@@ -11263,7 +11255,7 @@ pub fn cmd_ui(args: &[String]) -> Result<bool, String> {
             auto_core(&PathBuf::from(&dir)).unwrap_or_else(|| "brs".to_string())
         }
     };
-    let host = get_string(args, "--host", "127.0.0.1");
+    let host = get_string(args, "--host", "0.0.0.0");
     let port = get_int_ui(args, "--port", 19131);
 
     let server_port = read_server_port(&PathBuf::from(&dir));
