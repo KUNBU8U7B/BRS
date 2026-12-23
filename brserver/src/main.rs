@@ -840,7 +840,7 @@ CARA CEPAT (DIR boleh argumen biasa, atau otomatis: BRS_DIR -> ~/mcserver):\n\
   brs core [DIR]              server langsung, tanpa TUI  (alias: c)\n\
   brs stop [DIR]              matikan server folder itu  (tanpa pkill)\n\
   brs ip                      cek IP LAN + IP publik (STUN) & status NAT\n\
-  brs                         TUI (kalau ada terminal) / server (kalau bukan terminal)\n\n\
+  brs                         core server langsung (tanpa TUI)\n\n\
 PERINTAH LAIN:\n\
   brs init   [DIR] [--name NAME] [--gamemode survival|creative|adventure]\n\
              [--seed TEXT] [--max-players N] [--force]\n\
@@ -1814,19 +1814,7 @@ fn cmd_worlds(args: &[String]) -> Result<bool, String> {
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
-        // Tanpa argumen: TUI kalau ada terminal, kalau tidak jalankan server.
-        use std::io::IsTerminal as _IsTerminal;
-        let interactive = _IsTerminal::is_terminal(&std::io::stdout())
-            || _IsTerminal::is_terminal(&std::io::stdin());
-        if interactive {
-            return match cmd_tui(&[]) {
-                Ok(_) => {}
-                Err(e) => {
-                    eprintln!("error: {}", e);
-                    std::process::exit(1);
-                }
-            };
-        }
+        // Tanpa argumen: jalankan core server langsung.
         return match cmd_core(&[]) {
             Ok(_) => {}
             Err(e) => {
