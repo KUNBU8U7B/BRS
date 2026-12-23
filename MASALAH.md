@@ -6,6 +6,10 @@ dokumentasi, dan riwayat git). Ditulis: **2026-12-23**.
 **Status dasar:** `cargo build --release` lulus, `cargo test` 9/9 lulus, git
 bersih dan sinkron dengan `origin/main` (`7471ea6`).
 
+**Catatan desain:** struktur **satu file** (`brserver/src/main.rs`, tanpa
+dependensi pihak ketiga, std-only) adalah **syarat proyek**, bukan masalah —
+tidak terdaftar sebagai kekurangan di dokumen ini.
+
 ---
 
 ## Ringkasan severity
@@ -21,7 +25,6 @@ bersih dan sinkron dengan `origin/main` (`7471ea6`).
 | 7 | 41 warning compiler + dead code + sisa debug | 🟡 Sedang | Kebersihan kode |
 | 8 | Tidak ada TURN/relay + kompresi mati | 🟡 Sedang | Join dari luar LAN terbatas |
 | 9 | Dokumentasi tidak sinkron dengan kode | 🟡 Sedang | menyesatkan pengguna |
-| 10 | Satu file 11k baris, belum modular | 🟢 Rendah | Pemeliharaan |
 
 ---
 
@@ -164,17 +167,6 @@ Beberapa klaim di dokumentasi sudah basi setelah commit `1961a21`
 
 ---
 
-## 10. Arsitektur: satu file raksasa 🟢
-
-Seluruh server (NBT, DTLS, SCTP, WebRTC, signaling, TUI, Web UI, DDNS, CLI)
-ada di satu `brserver/src/main.rs` 11.339 baris. Sulit dinavigasi dan di-test.
-
-**Saran:** pecah jadi modul, mis. `nbt.rs`, `crypto.rs` (U256/DTLS),
-`sctp.rs`, `game.rs` (paket + world), `tui.rs`, `web.rs`, `ddns.rs`,
-`cli.rs` — tetap std-only tanpa dependensi.
-
----
-
 ## Urutan prioritas yang disarankan
 
 1. **Uji join dari MCPE asli** (langkah berdampak tertinggi menurut dokumentasi
@@ -185,7 +177,8 @@ ada di satu `brserver/src/main.rs` 11.339 baris. Sulit dinavigasi dan di-test.
    di browser.
 4. **Persistensi world** (simpan perubahan blok) + tegakkan
    `allowlist.json`/`permissions.json` + set `permissionLevel` per pemain.
-5. **Bersihkan 41 warning** + hapus sisa debug + modularisasi file.
+5. **Bersihkan 41 warning** + hapus sisa debug (tetap dalam satu file,
+   sesuai syarat desain proyek).
 6. **Tambah CI** GitHub Actions (`cargo build --release && cargo test`).
 7. Perbarui dokumentasi yang basi (bagian 9).
 

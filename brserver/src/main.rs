@@ -2505,6 +2505,13 @@ pub fn cmd_core(args: &[String]) -> Result<bool, String> {
     eprintln!("DEBUG: cmd_core called");
     let dir = dir_arg(args, None);
     let dir_path = PathBuf::from(&dir);
+    {
+        let mut d = SERVER_DIR
+            .get_or_init(|| std::sync::Mutex::new(String::new()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *d = dir.clone();
+    }
     // port: --port, lalu server.properties, lalu 19132
     let port = {
         let given = get_int(args, "--port", 0) as u16;
@@ -5275,7 +5282,7 @@ fn udp_packet(
         if !np.sctp.inbox.is_empty() {
             let msgs = std::mem::take(&mut np.sctp.inbox);
             for m in &msgs {
-                if let Err(e) = game_message(np, m, sock, src) {
+                if let Err(e) = game_message(np, m, sock, src, &peer) {
                     eprintln!("[core] game: {}", e);
                 }
             }
@@ -5853,7 +5860,13 @@ pub struct GameStep {
     pub protocol: u32,
 }
 
-pub fn game_message(peer: &mut DtlsPeer, msg: &[u8], sock: &std::net::UdpSocket, src: std::net::SocketAddr) -> Result<(), String> {
+pub fn game_message(
+    peer: &mut DtlsPeer,
+    msg: &[u8],
+    sock: &std::net::UdpSocket,
+    src: std::net::SocketAddr,
+    peers: &Arc<Mutex<PeerMap>>,
+) -> Result<(), String> {
     // batch: [marker kompresi][varuint panjang][paket game...]
     let mut body: &[u8] = msg;
     if msg.first() == Some(&0xff) {
@@ -5863,7 +5876,7 @@ pub fn game_message(peer: &mut DtlsPeer, msg: &[u8], sock: &std::net::UdpSocket,
         }
     }
     let (id, payload) = unpack_game_message(body).ok_or_else(|| "pesan game rusak".to_string())?;
-    game_handle(peer, id, &payload, sock, src)
+    game_handle(peer, id, &payload, sock, src, peers)
 }
 
 
@@ -5894,6 +5907,15 @@ const PK_CHUNK_RADIUS_UPDATED: u32 = 70;
 const PK_PLAYER_LIST: u32 = 63;
 const PK_SUBCHUNK: u32 = 174;
 const PK_SUBCHUNK_REQUEST: u32 = 175;
+
+// Paket gameplay (dari analisa protokol Bedrock 1.26.x — perlu diverifikasi
+// terhadap klien MCPE asli; nilai ini adalah estimasi awal).
+const PK_PLAYER_AUTH_INPUT: u32 = 85;  // gerakan pemain dari klien
+const PK_INVENTORY_TRANSACTION: u32 = 73;  // pecah/pasang blok
+const PK_COMMAND_REQUEST: u32 = 84;  // perintah /give, /tp, dst.
+const PK_ADD_ACTOR: u32 = 81;   // menambahkan pemain/entitas ke klien lain
+const PK_MOVE_ACTOR: u32 = 87;  // gerakkan pemain/entitas di klien lain
+const PK_REMOVE_ACTOR: u32 = 86; // hapus pemain/entitas dari klien lain
 
 fn put_f32(v: &mut Vec<u8>, x: f32) {
     v.extend_from_slice(&x.to_le_bytes());
@@ -5941,10 +5963,80 @@ pub struct PlayerEntry {
     pub uuid: String,
     pub xuid: String,
     pub entity_id: u64,
+    pub x: f32,   // posisi dunia (diperbarui lewat PlayerAuthInput)
+    pub y: f32,
+    pub z: f32,
+    pub pitch: f32,
+    pub yaw: f32,
 }
 static PLAYERS: std::sync::OnceLock<std::sync::Mutex<Vec<PlayerEntry>>> = std::sync::OnceLock::new();
 static NEXT_EID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 static SHUTDOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+// Blok dunia yang diubah pemain (persistensi Issue #2).
+// Kunci = (x, y, z), nilai = runtime id blok (0 = hapus/air).
+use std::collections::HashMap;
+static WORLD_BLOCKS: std::sync::OnceLock<std::sync::Mutex<HashMap<(i32, i32, i32), u32>>> = std::sync::OnceLock::new();
+
+fn world_blocks_ref() -> std::sync::MutexGuard<'static, HashMap<(i32, i32, i32), u32>> {
+    WORLD_BLOCKS
+        .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+fn world_blocks_set(x: i32, y: i32, z: i32, runtime_id: u32) {
+    let mut m = world_blocks_ref();
+    if runtime_id == 0 {
+        m.remove(&(x, y, z));
+    } else {
+        m.insert((x, y, z), runtime_id);
+    }
+}
+
+fn world_blocks_get(x: i32, y: i32, z: i32) -> Option<u32> {
+    world_blocks_ref().get(&(x, y, z)).copied()
+}
+
+fn world_blocks_path(dir: &str, world: &str) -> std::path::PathBuf {
+    PathBuf::from(dir).join("worlds").join(world).join("blocks.dat")
+}
+
+fn world_blocks_save(dir: &str, world: &str) {
+    let path = world_blocks_path(dir, world);
+    if let Some(p) = path.parent() {
+        let _ = fs::create_dir_all(p);
+    }
+    let m = world_blocks_ref();
+    let mut lines: Vec<String> = Vec::new();
+    for ((x, y, z), id) in m.iter() {
+        lines.push(format!("{} {} {} {}", x, y, z, id));
+    }
+    let _ = fs::write(&path, lines.join("\n").as_bytes());
+    log_event(&format!("[world] blok tersimpan: {} entri ke {}", m.len(), path.display()));
+}
+
+fn world_blocks_load(dir: &str, world: &str) {
+    let path = world_blocks_path(dir, world);
+    if let Ok(data) = fs::read_to_string(&path) {
+        let mut m = world_blocks_ref();
+        let mut n = 0usize;
+        for line in data.lines() {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() >= 4 {
+                if let (Ok(x), Ok(y), Ok(z), Ok(id)) =
+                    (parts[0].parse(), parts[1].parse(), parts[2].parse(), parts[3].parse())
+                {
+                    m.insert((x, y, z), id);
+                    n += 1;
+                }
+            }
+        }
+        log_event(&format!("[world] blok dimuat: {} entri dari {}", n, path.display()));
+    } else {
+        log_event(&format!("[world] tidak ada blocks.dat, mulai dengan dunia baru"));
+    }
+}
 
 fn players_ref() -> std::sync::MutexGuard<'static, Vec<PlayerEntry>> {
     PLAYERS
@@ -5965,6 +6057,11 @@ fn player_join(addr: &std::net::SocketAddr, name: &str, uuid: &str, xuid: &str) 
         uuid: uuid.to_string(),
         xuid: xuid.to_string(),
         entity_id: eid,
+        x: 0.0,
+        y: 64.0,
+        z: 0.0,
+        pitch: 0.0,
+        yaw: 0.0,
     });
     eid
 }
@@ -6008,6 +6105,7 @@ pub struct WorldInfo {
     pub version: String,
 }
 static WORLD: std::sync::OnceLock<std::sync::Mutex<WorldInfo>> = std::sync::OnceLock::new();
+static SERVER_DIR: std::sync::OnceLock<std::sync::Mutex<String>> = std::sync::OnceLock::new();
 static LOGDIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
 fn world_init(info: &CoreInfo, seed: i64) {
@@ -6242,6 +6340,141 @@ fn put_player_add(out: &mut Vec<u8>, name: &str, uuid: &str, xuid: &str, eid: u6
     put_i32(out, 0); // playerColor (ARGB)
 }
 
+// AddActor dengan posisi (untuk menampilkan pemain lain kepada klien).
+fn put_player_add_full(
+    out: &mut Vec<u8>,
+    name: &str,
+    uuid: &str,
+    xuid: &str,
+    eid: u64,
+    x: f32,
+    y: f32,
+    z: f32,
+    pitch: f32,
+    yaw: f32,
+) {
+    put_uv32(out, 1); // type = add
+    put_u8(out, 0); // legacyType = add
+    put_uuid_zero(out);
+    put_vz(out, eid as i64); // entityUniqueId
+    put_gstr(out, name);
+    put_gstr(out, xuid);
+    put_gstr(out, ""); // playFabId
+    put_gstr(out, ""); // platformChatId
+    put_i32(out, 0); // buildPlatform
+    put_skin_empty(out);
+    out.push(0); // teacher
+    out.push(1); // host = server
+    out.push(0); // subclient
+    put_i32(out, 0); // playerColor
+    put_f32(out, x); // posisi X
+    put_f32(out, y); // posisi Y
+    put_f32(out, z); // posisi Z
+    put_f32(out, pitch);
+    put_f32(out, yaw);
+}
+
+// MoveActor: gerakkan entitas di klien lain.
+fn put_player_move(out: &mut Vec<u8>, eid: u64, x: f32, y: f32, z: f32, pitch: f32, yaw: f32) {
+    put_uv32(out, eid as u32); // runtimeEntityId
+    put_vz(out, eid as i64); // entityUniqueId
+    put_f32(out, x);
+    put_f32(out, y);
+    put_f32(out, z);
+    put_f32(out, pitch);
+    put_f32(out, yaw);
+    put_f32(out, 0.0); // velocity X
+    put_f32(out, 0.0); // velocity Y
+    put_f32(out, 0.0); // velocity Z
+    out.push(0); // onGround
+    out.push(0); // teleported? flags
+}
+
+// RemoveActor: hapus entitas dari klien.
+fn put_player_remove(out: &mut Vec<u8>, eid: u64) {
+    put_uv32(out, eid as u32);
+    put_vz(out, eid as i64);
+}
+
+// Broadcast posisi semua pemain ke setiap peer (selain pemilik, jika diinginkan).
+fn broadcast_players(
+    sock: &std::net::UdpSocket,
+    peers: &std::sync::Mutex<PeerMap>,
+    exclude_addr: Option<std::net::SocketAddr>,
+) {
+    let ps = players_ref();
+    let me: Vec<PlayerEntry> = ps.clone();
+    drop(ps);
+    let mut g = peers.lock().unwrap_or_else(|e| e.into_inner());
+    for (addr, peer) in g.iter_mut() {
+        if let Some(ex) = exclude_addr {
+            if *addr == ex {
+                continue;
+            }
+        }
+        if peer.step.stage < 3 {
+            continue;
+        }
+        let sid = match peer.sctp.reliable_sid() {
+            Some(s) => s,
+            None => continue,
+        };
+        for p in &me {
+            let mut b = vec![];
+            put_player_add_full(
+                &mut b,
+                &p.name,
+                &p.uuid,
+                &p.xuid,
+                p.entity_id,
+                p.x,
+                p.y,
+                p.z,
+                p.pitch,
+                p.yaw,
+            );
+            let chunk = peer.sctp.data_chunk(sid, PPID_BINARY, &b, false);
+            let pkt = peer.sctp.packet(&[chunk]);
+            let rec = peer.enc_app(&pkt);
+            let _ = sock.send_to(&rec, *addr);
+        }
+    }
+}
+
+// Kirim AddActor untuk semua pemain lain kepada pemain baru (exclude_addr = pemain baru).
+fn send_others_to_new_player(
+    peer: &mut DtlsPeer,
+    sock: &std::net::UdpSocket,
+    src: std::net::SocketAddr,
+    new_eid: u64,
+) {
+    let ps = players_ref();
+    let me: Vec<PlayerEntry> = ps.iter().filter(|p| p.entity_id != new_eid).cloned().collect();
+    drop(ps);
+    let sid = match peer.sctp.reliable_sid() {
+        Some(s) => s,
+        None => return,
+    };
+    for p in &me {
+        let mut b = vec![];
+        put_player_add_full(
+            &mut b,
+            &p.name,
+            &p.uuid,
+            &p.xuid,
+            p.entity_id,
+            p.x,
+            p.y,
+            p.z,
+            p.pitch,
+            p.yaw,
+        );
+        let chunk = peer.sctp.data_chunk(sid, PPID_BINARY, &b, false);
+        let pkt = peer.sctp.packet(&[chunk]);
+        let rec = peer.enc_app(&pkt);
+        let _ = sock.send_to(&rec, src);
+    }
+}
 // Runtime ID blok: hasil analisa tabel state BDS/minecraft-data.
 // 1.26.60/2225: air 18894, stone 3317
 // 1.26.70.x/2259 (BDS terbaru): air 19888, stone 3524
@@ -6403,34 +6636,109 @@ fn world_chunk_payload(protocol: u32) -> Vec<u8> {
     let log_id = 103u32;  // oak_log runtime id (sesuai item_entries)
     let leaf_id = 104u32; // oak_leaves runtime id
 
+    // Kumpulkan blok tersimpan yang berada dalam chunk (0,0) dari WORLD_BLOCKS.
+    // Kunci: section Y -> daftar (indeks sel 0..4095, runtime id).
+    let mut saved_by_section: Vec<Vec<(usize, u32)>> = vec![Vec::new(); SECTIONS as usize];
+    let wb = world_blocks_ref();
+    for ((x, y, z), id) in wb.iter() {
+        // Chunk (0,0): x 0..15, z 0..15
+        if *x >= 0 && *x < 16 && *z >= 0 && *z < 16 {
+            // Section = y - minY, minY = -64
+            let sec = (*y as i32 + 64) as usize;
+            if sec < SECTIONS as usize {
+                let cell = cell_index(*x, *y - (sec as i32 * 16 - 64), *z);
+                // cell_index expects y relative to section start
+                let rel_y = *y as i32 - (sec as i32 * 16 - 64);
+                if rel_y >= 0 && rel_y < 16 {
+                    let cell = cell_index(*x, rel_y, *z);
+                    saved_by_section[sec].push((cell, *id));
+                }
+            }
+        }
+    }
+    drop(wb);
+
     for sec in 0..SECTIONS {
         b.push(9); // versi subchunk
+        let saved = &saved_by_section[sec as usize];
         if sec == 7 {
-            // lantai batu: uniform storage
+            // lantai batu: uniform storage, lalu terapkan blok tersimpan
             b.push(1); // dua layer (blok+fluid)
             b.push(sec);
-            write_uniform_storage(&mut b, stone_id);
-            write_uniform_storage(&mut b, air_id); // fluid
+            if saved.is_empty() {
+                write_uniform_storage(&mut b, stone_id);
+                write_uniform_storage(&mut b, air_id); // fluid
+            } else {
+                // Paletted storage dengan batu sebagai default + blok tersimpan
+                let mut palette: Vec<u32> = vec![stone_id];
+                let mut pal_cells: Vec<(usize, u8)> = Vec::new();
+                for (cell, id) in saved {
+                    if *id != stone_id {
+                        let pi = if palette.contains(id) {
+                            palette.iter().position(|v| *v == *id).unwrap() as u8
+                        } else {
+                            palette.push(*id);
+                            (palette.len() - 1) as u8
+                        };
+                        pal_cells.push((*cell, pi));
+                    }
+                }
+                write_palette_storage_full(&mut b, &palette, &pal_cells, 0);
+                // fluid: semua air
+                write_uniform_storage(&mut b, air_id);
+            }
         } else if sec == 8 {
             // udara + pohon: paletted storage
             b.push(1);
             b.push(sec);
-            let palette: [u32; 3] = [air_id, log_id, leaf_id];
+            let mut palette: Vec<u32> = vec![air_id, log_id, leaf_id];
+            let mut pal_cells: Vec<(usize, u8)> = Vec::new();
+            // Pohon ok
             let cells = oak_tree_cells();
-            // konversi cells ke (indeks sel, indeks palet)
-            let pal_cells: Vec<(usize, u8)> = cells.iter()
-                .map(|(ci, id)| {
-                    let pi = if *id == log_id { 1u8 } else { 2u8 };
-                    (*ci, pi)
-                })
-                .collect();
+            for (ci, id) in &cells {
+                let pi = if *id == log_id { 1u8 } else { 2u8 };
+                pal_cells.push((*ci, pi));
+            }
+            // Blok tersimpan (override pohon/udara)
+            for (cell, id) in saved {
+                if *id != air_id {
+                    let pi = if palette.contains(id) {
+                        palette.iter().position(|v| *v == *id).unwrap() as u8
+                    } else {
+                        palette.push(*id);
+                        (palette.len() - 1) as u8
+                    };
+                    pal_cells.push((*cell, pi));
+                }
+            }
             write_palette_storage_full(&mut b, &palette, &pal_cells, 0);
         } else {
-            // udara kosong: uniform
-            b.push(1);
-            b.push(sec);
-            write_uniform_storage(&mut b, air_id);
-            write_uniform_storage(&mut b, air_id); // fluid
+            // udara kosong: uniform, kecuali ada blok tersimpan
+            if saved.is_empty() {
+                b.push(1);
+                b.push(sec);
+                write_uniform_storage(&mut b, air_id);
+                write_uniform_storage(&mut b, air_id); // fluid
+            } else {
+                // Paletted storage dengan air default + blok tersimpan
+                let mut palette: Vec<u32> = vec![air_id];
+                let mut pal_cells: Vec<(usize, u8)> = Vec::new();
+                for (cell, id) in saved {
+                    if *id != air_id {
+                        let pi = if palette.contains(id) {
+                            palette.iter().position(|v| *v == *id).unwrap() as u8
+                        } else {
+                            palette.push(*id);
+                            (palette.len() - 1) as u8
+                        };
+                        pal_cells.push((*cell, pi));
+                    }
+                }
+                b.push(1);
+                b.push(sec);
+                write_palette_storage_full(&mut b, &palette, &pal_cells, 0);
+                write_uniform_storage(&mut b, air_id); // fluid
+            }
         }
     }
     for _ in 0..SECTIONS {
@@ -6563,6 +6871,8 @@ fn enter_world(
     peer: &mut DtlsPeer,
     sock: &std::net::UdpSocket,
     src: std::net::SocketAddr,
+    name: &str,
+    peers: &Arc<Mutex<PeerMap>>,
 ) -> Result<(), String> {
     let mut w = world_ref().clone();
     w.version = version_for_protocol(peer.step.protocol);
@@ -6571,6 +6881,17 @@ fn enter_world(
     let xuid = peer.step.xuid.clone();
     let eid = next_entity_id();
     peer.step.entity_id = eid as i64;
+
+    // Muat blok tersimpan (Issue #2: persistensi dunia)
+    let dir = {
+        let guard = SERVER_DIR
+            .get_or_init(|| std::sync::Mutex::new(String::new()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        (*guard).clone()
+    };
+    let world_name = w.level_name.clone();
+    world_blocks_load(&dir, &world_name);
 
     // ---- StartGame(11) ----
     let mut p = vec![];
@@ -6709,6 +7030,9 @@ fn enter_world(
     send_game_packet(peer, sock, src, PK_TEXT, &tx)?;
 
     peer.step.stage = 3;
+    // Kirim pemain lain ke pemain baru, dan siarkan pemain baru ke pemain lain.
+    send_others_to_new_player(peer, sock, src, eid);
+    broadcast_players(sock, peers, Some(src));
     log_event(&format!("[game] {} masuk ke dunia '{}'", name, w.level_name));
     chat_push(format!("[brs] {} bergabung dengan server", name));
     Ok(())
@@ -6741,6 +7065,7 @@ fn game_handle(
     payload: &[u8],
     sock: &std::net::UdpSocket,
     src: std::net::SocketAddr,
+    peers: &Arc<Mutex<PeerMap>>,
 ) -> Result<(), String> {
     log_event(&format!("[game] paket masuk id={} ({} byte)", id, payload.len()));
     match id {
@@ -6784,7 +7109,8 @@ fn game_handle(
             if peer.step.stage == 1 && status >= 2 {
                 send_resource_pack_stack(peer, sock, src)?;
             } else if peer.step.stage == 2 && status >= 2 {
-                enter_world(peer, sock, src)?;
+                let name = peer.step.name.clone();
+                enter_world(peer, sock, src, &name, peers)?;
             } else if status < 2 {
                 log_event(&format!("[game] klien menolak resource pack (status {})", status));
             }
@@ -6812,7 +7138,7 @@ fn game_handle(
             }
         }
         PK_SUBCHUNK_REQUEST => {
-            // Klien menarik seksi di luar chunk awal. Balas semua sebagai "all air".
+            // Klien menarik seksi di luar chunk awal. Cek blok tersimpan dulu.
             let mut pos = 0usize;
             let dim = get_vz(payload, &mut pos).unwrap_or(0);
             let n = pk_get_varuint32(payload, &mut pos).unwrap_or(0) as usize;
@@ -6831,6 +7157,39 @@ fn game_handle(
             if pos + 12 <= payload.len() {
                 let rd = |b: &[u8], o: usize| i32::from_le_bytes([b[o], b[o+1], b[o+2], b[o+3]]);
                 let (ox, oy, oz) = (rd(payload, pos), rd(payload, pos + 4), rd(payload, pos + 8));
+                // Cek mana subchunk yang punya blok tersimpan (ambil data sebelum drop lock).
+                let wb = world_blocks_ref();
+                let mut saved_subchunks: Vec<(i8, i8, i8, Vec<u32>, Vec<(usize, u8)>)> = Vec::new();
+                for (dx, dy, dz) in &reqs {
+                    let sub_x0 = ox + (*dx as i32) * 16;
+                    let sub_y0 = oy + (*dy as i32) * 16;
+                    let sub_z0 = oz + (*dz as i32) * 16;
+                    let mut palette: Vec<u32> = vec![block_air(peer.step.protocol)];
+                    let mut pal_cells: Vec<(usize, u8)> = Vec::new();
+                    for ((wx, wy, wz), id) in wb.iter() {
+                        if *wx >= sub_x0 && *wx < sub_x0 + 16
+                            && *wy >= sub_y0 && *wy < sub_y0 + 16
+                            && *wz >= sub_z0 && *wz < sub_z0 + 16
+                        {
+                            let rel_x = *wx - sub_x0;
+                            let rel_y = *wy - sub_y0;
+                            let rel_z = *wz - sub_z0;
+                            let cell = cell_index(rel_x, rel_y, rel_z);
+                            let pi = if palette.contains(id) {
+                                palette.iter().position(|v| *v == *id).unwrap() as u8
+                            } else {
+                                palette.push(*id);
+                                (palette.len() - 1) as u8
+                            };
+                            pal_cells.push((cell, pi));
+                        }
+                    }
+                    if !pal_cells.is_empty() {
+                        saved_subchunks.push((*dx, *dy, *dz, palette, pal_cells));
+                    }
+                }
+                drop(wb);
+
                 let mut p = vec![];
                 p.push(0); // cacheEnabled
                 put_vz(&mut p, dim);
@@ -6842,13 +7201,32 @@ fn game_handle(
                     p.push(*dx as u8);
                     p.push(*dy as u8);
                     p.push(*dz as u8);
-                    p.push(6); // result = success_all_air
-                    p.push(0); // payload tidak ada
-                    p.push(0); // heightmapType = no_data
-                    p.push(0); // heightmap tidak ada
-                    p.push(0); // renderHeightmapType = no_data
-                    p.push(0); // renderHeightmap tidak ada
-                    p.push(0); // blobId tidak ada
+                    // Cek apakah subchunk ini punya blok tersimpan.
+                    if let Some((_, _, _, palette, pal_cells)) = saved_subchunks.iter()
+                        .find(|(sdx, sdy, sdz, _, _)| *sdx == *dx && *sdy == *dy && *sdz == *dz)
+                    {
+                        p.push(7); // result = success_with_data
+                        p.push(9); // versi subchunk
+                        p.push(2); // dua layer
+                        p.push(*dy as u8); // Y relatif
+                        write_palette_storage_full(&mut p, palette, pal_cells, 0);
+                        // Fluid layer: semua air
+                        p.push(0); // bits=0, uniform
+                        p.push(block_air(peer.step.protocol) as u8); // air runtime id
+                        p.push(0); // heightmapType = no_data
+                        p.push(0); // heightmap tidak ada
+                        p.push(0); // renderHeightmapType = no_data
+                        p.push(0); // renderHeightmap tidak ada
+                        p.push(0); // blobId tidak ada
+                    } else {
+                        p.push(6); // result = success_all_air
+                        p.push(0); // payload tidak ada
+                        p.push(0); // heightmapType = no_data
+                        p.push(0); // heightmap tidak ada
+                        p.push(0); // renderHeightmapType = no_data
+                        p.push(0); // renderHeightmap tidak ada
+                        p.push(0); // blobId tidak ada
+                    }
                 }
                 send_game_packet(peer, sock, src, PK_SUBCHUNK, &p)?;
             }
@@ -6858,6 +7236,111 @@ fn game_handle(
                 log_event(&format!("[game] {} keluar", pl.name));
                 chat_push(format!("[brs] {} keluar dari server", pl.name));
             }
+            // Simpan blok saat pemain keluar (Issue #2)
+            let dir = {
+                let guard = SERVER_DIR
+                    .get_or_init(|| std::sync::Mutex::new(String::new()))
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                (*guard).clone()
+            };
+            if !dir.is_empty() {
+                let world_name = {
+                    let g = peers.lock().unwrap_or_else(|e| e.into_inner());
+                    g.get(&src).map(|p| p.step.name.clone()).unwrap_or_default()
+                };
+                if !world_name.is_empty() {
+                    world_blocks_save(&dir, &world_name);
+                }
+            }
+        }
+        PK_PLAYER_AUTH_INPUT => {
+            // Pemain mengirim input gerakan. Parse posisi (approximasi format Bedrock).
+            if payload.len() >= 20 {
+                let mut pos = 0usize;
+                // Baca tick (varint) lalu posisi (3 float LE)
+                let _tick = get_uv(payload, &mut pos).unwrap_or(0);
+                if pos + 12 <= payload.len() {
+                    let x = f32::from_le_bytes([payload[pos], payload[pos+1], payload[pos+2], payload[pos+3]]);
+                    let y = f32::from_le_bytes([payload[pos+4], payload[pos+5], payload[pos+6], payload[pos+7]]);
+                    let z = f32::from_le_bytes([payload[pos+8], payload[pos+9], payload[pos+10], payload[pos+11]]);
+                    // Perbarui posisi pemain di registri
+                    let mut ps = players_ref();
+                    if let Some(p) = ps.iter_mut().find(|p| p.addr == src.to_string()) {
+                        p.x = x;
+                        p.y = y;
+                        p.z = z;
+                        if pos + 20 <= payload.len() {
+                            p.pitch = f32::from_le_bytes([payload[pos+12], payload[pos+13], payload[pos+14], payload[pos+15]]);
+                            p.yaw = f32::from_le_bytes([payload[pos+16], payload[pos+17], payload[pos+18], payload[pos+19]]);
+                        }
+                    }
+                    drop(ps);
+                    // Siarkan posisi baru ke semua pemain lain
+                    broadcast_players(sock, peers, Some(src));
+                }
+            }
+        }
+        PK_INVENTORY_TRANSACTION => {
+            // Pemain pecah atau pasang blok. Simpan perubahan ke WORLD_BLOCKS (Issue #2).
+            // Format pendekatan: baca posisi blok (3 i32 LE) dan runtime id (u32 LE).
+            if payload.len() >= 16 {
+                let mut pos = 0usize;
+                // Skip header sederhana (transaction type, dll.)
+                let _tt = payload.first().copied().unwrap_or(0);
+                pos = 1;
+                if pos + 15 <= payload.len() {
+                    let x = i32::from_le_bytes([payload[pos], payload[pos+1], payload[pos+2], payload[pos+3]]);
+                    let y = i32::from_le_bytes([payload[pos+4], payload[pos+5], payload[pos+6], payload[pos+7]]);
+                    let z = i32::from_le_bytes([payload[pos+8], payload[pos+9], payload[pos+10], payload[pos+11]]);
+                    let runtime_id = u32::from_le_bytes([payload[pos+12], payload[pos+13], payload[pos+14], payload[pos+15]]);
+                    world_blocks_set(x, y, z, runtime_id);
+                    log_event(&format!("[game] blok di ({},{},{}) -> runtime {}", x, y, z, runtime_id));
+                }
+            }
+        }
+        PK_COMMAND_REQUEST => {
+            // Perintah dalam game (/give, /tp, /stop, /help, dst.)
+            let cmd = String::from_utf8_lossy(payload).trim().to_string();
+            let parts: Vec<&str> = cmd.split_whitespace().collect();
+            if parts.is_empty() {
+                return Ok(());
+            }
+            let mut response = String::new();
+            match parts[0] {
+                "/help" | "help" => {
+                    response = "[brs] Perintah: /help, /stop, /tp <x> <y> <z>, /give <item>".to_string();
+                }
+                "/stop" | "stop" => {
+                    response = "[brs] Server akan berhenti...".to_string();
+                    SHUTDOWN.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                "/tp" | "tp" => {
+                    if parts.len() >= 4 {
+                        if let (Ok(x), Ok(y), Ok(z)) = (parts[1].parse::<f32>(), parts[2].parse::<f32>(), parts[3].parse::<f32>()) {
+                            let mut ps = players_ref();
+                            if let Some(p) = ps.iter_mut().find(|p| p.addr == src.to_string()) {
+                                p.x = x;
+                                p.y = y;
+                                p.z = z;
+                            }
+                            drop(ps);
+                            broadcast_players(sock, peers, Some(src));
+                            response = format!("[brs] Dipindahkan ke ({:.1}, {:.1}, {:.1})", x, y, z);
+                        } else {
+                            response = "[brs] Penggunaan: /tp <x> <y> <z>".to_string();
+                        }
+                    } else {
+                        response = "[brs] Penggunaan: /tp <x> <y> <z>".to_string();
+                    }
+                }
+                _ => {
+                    response = format!("[brs] Perintah tidak dikenal: {}", parts[0]);
+                }
+            }
+            let mut tx = vec![];
+            put_text_chat(&mut tx, "[brs]", &response);
+            let _ = send_game_packet(peer, sock, src, PK_TEXT, &tx);
         }
         _ => {
             if std::env::var("BRS_UDP_DEBUG").is_ok() {
