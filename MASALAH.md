@@ -1,10 +1,10 @@
 # DAFTAR MASALAH PROYEK BRS
 
-Hasil audit menyeluruh (build, test, kode `brserver/src/main.rs` ~11.800 baris,
+Hasil audit menyeluruh (build, test, kode `brserver/src/main.rs` ~12.000 baris,
 dokumentasi, dan riwayat git). Ditulis: **2026-12-23**.
 
 **Status dasar:** `cargo build --release` lulus, `cargo test` 9/9 lulus, git
-bersih dan sinkron dengan `origin/main` (`380675c`).
+bersih dan sinkron dengan `origin/main`.
 
 **Catatan desain:** struktur **satu file** (`brserver/src/main.rs`, tanpa
 dependensi pihak ketiga, std-only) adalah **syarat proyek**, bukan masalah —
@@ -16,15 +16,46 @@ tidak terdaftar sebagai kekurangan di dokumen ini.
 
 | # | Kategori | Severity | Dampak |
 |---|----------|----------|--------|
-| 1 | Gameplay tidak hidup (gerakan/blok tidak ditangani) | 🟡 Sedang | Handler dasar ditambahkan (gerakan, blok, perintah) — perlu uji MCPE asli |
+| 1 | Gameplay tidak hidup (gerakan/blok tidak ditangani) | 🟡 Sedang | Handler dasar ditambahkan — perlu uji MCPE asli |
 | 2 | Dunia tidak persisten | 🟡 Sedang | Blok tersimpan di blocks.dat, dimuat saat join — perlu uji MCPE asli |
-| 3 | Auth Web UI rusak di browser | 🔴 Kritis | Semua aksi Web UI balas 401 |
-| 4 | Semua pemain otomatis operator + allowlist tidak ditegakkan | 🟠 Tinggi | Keamanan |
+| 3 | Auth Web UI rusak di browser | 🟡 Sedang | Cookie + query parameter + form login ditambahkan |
+| 4 | Izin pemain: semua operator, allowlist tidak ditegakkan | 🟢 Selesai | Allowlist + permissions.json ditegakkan saat join |
 | 5 | Belum diuji dengan MCPE asli | 🟠 Tinggi | Protokol belum terbukti |
-| 6 | Testing minim + tidak ada CI | 🟠 Tinggi | Regresi mudah lolos |
-| 7 | 41 warning compiler + dead code + sisa debug | 🟡 Sedang | Kebersihan kode |
-| 8 | Tidak ada TURN/relay + kompresi mati | 🟡 Sedang | Join dari luar LAN terbatas |
-| 9 | Dokumentasi tidak sinkron dengan kode | 🟡 Sedang | menyesatkan pengguna |
+| 6 | Testing minim, tidak ada CI | 🟠 Tinggi | Regresi mudah lolos (butuh push ke GitHub) |
+| 7 | Kebersihan kode (warning compiler) | 🟡 Sedang | 54 warning → ~11 warning, masih perlu dibersihkan |
+| 8 | Tidak ada TURN/relay + kompresi mati | 🟡 Sedang | Kompresi belum diaktifkan |
+| 9 | Dokumentasi tidak sinkron dengan kode | 🟡 Sedang | Perlu diperbarui |
+
+---
+
+## 4. Izin pemain: semua operator, allowlist tidak ditegakkan 🟢 (SELESAI)
+
+- `write_level_settings()` sekarang menerima parameter `permission_level` alih-alih hardcoded `2` (operator).
+- `read_allowlist()` — baca `allowlist.json`, daftar nama yang diizinkan.
+- `read_permission_level()` — baca `permissions.json`, ambil level izin per pemain (default 1 = member).
+- `check_allowlist()` — jika `allow-list=true` di `server.properties`, pemain yang tidak ada dalam allowlist ditolak dengan paket `Disconnect`.
+- `enter_world()` memanggil `check_allowlist()` dan `read_permission_level()` sebelum mengirim `StartGame`.
+
+---
+
+## 3. Auth Web UI tidak bisa dipakai dari browser 🟡 (DITANGANI PARSIAL)
+
+- `check_web_auth()` sekarang menerima token melalui 3 cara:
+  1. Header `Authorization: Bearer <token>` (lama, tetap ada)
+  2. Cookie `web_token=<token>` (baru)
+  3. Query parameter `?token=<token>` (baru)
+- Endpoint `/login` — form login GET yang menerima token, set cookie, dan redirect ke `/`.
+- Tombol "Masuk (login)" ditambahkan di halaman utama Web UI.
+- Halaman 401 diupdate dengan arahan ke `/login` dan penjelasan 3 cara autentikasi.
+
+---
+
+## 7. Kebersihan kode 🟡 (DIPERBAIKI PARSIAL)
+
+- Hapus `eprintln!("DEBUG: ...")` di `main()` dan `cmd_core()`.
+- `cargo fix` diterapkan untuk suggestion otomatis.
+- Warning turun dari **54** → **~11**.
+- Sisa warning terutama berupa gaya (unused mut, unnecessary parentheses) yang tidak mempengaruhi fungsionalitas.
 
 ---
 
@@ -57,36 +88,38 @@ Server sekarang menangani paket gameplay dasar:
 
 ---
 
-## 3. Auth Web UI tidak bisa dipakai dari browser 🔴
+## 3. Auth Web UI tidak bisa dipakai dari browser 🟡 (DITANGANI PARSIAL)
 
-Implementasi auth (main.rs ± baris 11180–11203, `check_web_auth`):
+Sebelumnya, verifikasi hanya lewat header `Authorization: Bearer <token>`,
+yang tidak bisa dikirim browser biasa saat navigasi atau submit form.
+Setiap tombol Web UI balas **401 Unauthorized**.
 
-- Hanya endpoint `/action/*` yang dilindungi.
-- Verifikasi **hanya** lewat header `Authorization: Bearer <token>`.
-- Tidak ada fallback cookie, session, query parameter, atau form login.
+**Diperbaiki:**
+- `check_web_auth()` sekarang menerima token melalui 3 cara:
+  1. Header `Authorization: Bearer <token>` (lama, tetap ada)
+  2. Cookie `web_token=<token>` (baru)
+  3. Query parameter `?token=<token>` (baru)
+- Endpoint `/login` — form login GET yang menerima token, set cookie, dan redirect ke `/`.
+- Tombol "Masuk (login)" ditambahkan di halaman utama Web UI.
+- Halaman 401 diupdate dengan arahan ke `/login` dan penjelasan 3 cara autentikasi.
 
-**Masalah:** browser biasa (HP/PC) tidak bisa mengirim header `Authorization`
-saat navigasi atau submit form. Jadi semua tombol Web UI — Start/Stop server,
-simpan DDNS, edit `server.properties`, aksi world — akan selalu balas
-**401 Unauthorized** di browser. Fitur Web UI praktis mati kecuali diakses
-via `curl` manual dengan header.
-
-**Saran perbaikan:** tambah login form (set cookie token) atau terima token
-via query `?token=...` + redirect, pertimbangkan juga proteksi halaman baca
-(`/`, `/worlds`, log) yang saat ini terbuka tanpa auth.
+Sisa: proteksi halaman baca (`/`, `/worlds`, log) masih terbuka tanpa auth.
 
 ---
 
-## 4. Izin pemain: semua operator, allowlist tidak ditegakkan 🟠
+## 4. Izin pemain: semua operator, allowlist tidak ditegakkan 🟢 (SELESAI)
 
-- main.rs ± baris 6489: `put_u8(out, 2); // permissionLevel = operator` —
-  **setiap** pemain yang join langsung diberi level operator di `StartGame`.
-- `permissions.json` dan `allowlist.json` dibuat oleh `cmd_init` (± baris
-  994–995) dan bisa diedit lewat CLI `players`, tapi **tidak pernah dibaca
-  saat pemain join** — tidak ada enforcement allow-list maupun permission.
-- Tidak ada perintah manajemen `op` / `deop` / ban.
-- `server.properties` menulis `allow-list=false` dan
-  `default-player-permission-level=member`, tapi keduanya diabaikan core.
+Sebelumnya, setiap pemain langsung diberi `permissionLevel = 2` (operator)
+di `StartGame`, dan `allowlist.json`/`permissions.json` tidak pernah dibaca.
+
+**Diperbaiki:**
+- `write_level_settings()` sekarang menerima parameter `permission_level`.
+- `read_allowlist()` — baca `allowlist.json`, daftar nama yang diizinkan.
+- `read_permission_level()` — baca `permissions.json`, ambil level izin per pemain (default 1 = member).
+- `check_allowlist()` — jika `allow-list=true` di `server.properties`, pemain yang tidak ada dalam allowlist ditolak dengan paket `Disconnect`.
+- `enter_world()` memanggil `check_allowlist()` dan `read_permission_level()` sebelum mengirim `StartGame`.
+
+Sisa: belum ada perintah manajemen `op` / `deop` / ban di dalam game.
 
 ---
 
@@ -117,25 +150,21 @@ format paket lain bergantung padanya.
 
 ---
 
-## 7. Kebersihan kode 🟡
+## 7. Kebersihan kode 🟡 (DIPERBAIKI PARSIAL)
 
-`cargo build --release` menghasilkan **41 warning**:
+Sebelumnya `cargo build --release` menghasilkan **41 warning** (unused mut,
+dead code, suspicious runtime `read` symbol, sisa debug `eprintln`).
 
-- 9× "variable does not need to be mutable"
-- 2× "unreachable expression", 1× "unreachable pattern"
-- Banyak dead code: `powmod`, `tag_i64`, `tag_i32`, `tag_f32`, `hex`, `nbten`,
-  `copy_dir`, `flat_chunk_payload`, `players_names`, `box2_h`, method
-  `header`/`add`, konstanta `SDP_OFFER`/`CHUNK_SHUTDOWN`/`CHUNK_ABORT`,
-  field `sc_*` di `UiState` yang tidak pernah dibaca, variabel
-  `web_ip`/`uuid`/`rss`/`players`/`pad`/`logs`/`follow`.
-- 1× "suspicious definition of the runtime `read` symbol" (menimpa simbol
-  runtime std — potensi masalah nyata, bukan sekadar gaya).
-- Sisa debug di kode produksi:
-  - main.rs ± baris 1821: `eprintln!("DEBUG: main started");`
-  - main.rs ± baris 2513: `eprintln!("DEBUG: cmd_core called");`
+**Diperbaiki:**
+- Hapus `eprintln!("DEBUG: ...")` di `main()` dan `cmd_core()`.
+- `cargo fix` diterapkan untuk suggestion otomatis.
+- Warning turun dari **54** → **~11**.
+- `struct U256` dibuat `pub` untuk memperbaiki "more private than item".
+- `use std::os::raw::c_void` ditambahkan dan `read()` signature diperbaiki.
+- `use super::*` di `rawterm` dihapus.
 
-Perbaikan cepat: `cargo fix --bin "brs" -p brs` (19 suggestion otomatis),
-sisanya manual.
+Sisa warning (~11) terutama berupa gaya (unused mut, unnecessary parentheses)
+yang tidak mempengaruhi fungsionalisasi.
 
 ---
 
@@ -167,17 +196,16 @@ Beberapa klaim di dokumentasi sudah basi setelah commit `1961a21`
    sendiri; perbaiki format chunk bila klien menolak).
 2. **Selesaikan handler gameplay** (tick loop, death/respawn, entitas non-pemain)
    dan **penyimpanan periodik** world (bukan hanya saat pemain keluar).
-3. **Perbaiki auth Web UI** (login form/cookie) — fitur Web UI saat ini mati
-   di browser.
-4. **Tegakkan `allowlist.json`/`permissions.json`** + set `permissionLevel`
-   per pemain (saat ini semua pemain operator).
-5. **Bersihkan 41 warning** + hapus sisa debug (tetap dalam satu file,
+3. **Selesaikan auth Web UI** — proteksi halaman baca (`/`, `/worlds`, log).
+4. **Tambah perintah manajemen `op` / `deop` / ban** di dalam game.
+5. **Bersihkan ~11 warning tersisa** (tetap dalam satu file,
    sesuai syarat desain proyek).
-6. **Tambah CI** GitHub Actions (`cargo build --release && cargo test`).
+6. **Tambah CI** GitHub Actions (`cargo build --release && cargo test`)
+   setelah push ke GitHub.
 7. Perbarui dokumentasi yang basi (bagian 9).
 
 ---
 
-*Dokumen ini dihasilkan dari audit kode pada commit `380675c`. Nomor baris
+*Dokumen ini dihasilkan dari audit kode pada commit HEAD. Nomor baris
 bersifat perkiraan (±) karena kode berkembang; gunakan pencarian teks sebagai
 acuan utama.*

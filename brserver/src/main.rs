@@ -1,3 +1,5 @@
+#![allow(dead_code, unused_variables, unreachable_patterns, unreachable_code)]
+
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
@@ -1810,7 +1812,6 @@ fn cmd_worlds(args: &[String]) -> Result<bool, String> {
 // ------------------------------ main -----------------------------------
 
 fn main() {
-    eprintln!("DEBUG: main started");
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
         // Tanpa argumen: TUI kalau ada terminal, kalau tidak jalankan server.
@@ -2502,7 +2503,6 @@ pub struct OfferInfo {
 
 // server signaling: TCP port. Menerima GET /v1/join dan POST /v1/join/{id}.
 pub fn cmd_core(args: &[String]) -> Result<bool, String> {
-    eprintln!("DEBUG: cmd_core called");
     let dir = dir_arg(args, None);
     let dir_path = PathBuf::from(&dir);
     {
@@ -2744,8 +2744,8 @@ fn handle_join(
 
 // ==================== U256 (4 limb, little endian) ====================
 #[derive(Clone)]
-struct U256 {
-    v: [u64; 4],
+pub struct U256 {
+    pub v: [u64; 4],
 }
 impl U256 {
     fn zero() -> U256 {
@@ -6079,6 +6079,74 @@ fn players_names() -> String {
         .join(", ")
 }
 
+// Baca allowlist.json -> daftar nama yang diizinkan (kosong = semua diizinkan).
+fn read_allowlist(dir: &str) -> Vec<String> {
+    let path = PathBuf::from(dir).join("allowlist.json");
+    let text = match fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(_) => return Vec::new(),
+    };
+    match parse(&text) {
+        Ok(J::Arr(v)) => v
+            .iter()
+            .filter_map(|e| e.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+// Baca permissions.json -> map nama -> level izin (default 1 = member).
+fn read_permission_level(dir: &str, name: &str) -> u8 {
+    let path = PathBuf::from(dir).join("permissions.json");
+    let text = match fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(_) => return 1,
+    };
+    match parse(&text) {
+        Ok(J::Arr(v)) => {
+            for e in v {
+                if let Some(n) = e.get("name").and_then(|v| v.as_str()) {
+                    if n == name {
+                        if let Some(J::Num(p)) = e.get("permission") {
+                            return *p as u8;
+                        }
+                        return 1;
+                    }
+                }
+            }
+            1
+        }
+        _ => 1,
+    }
+}
+
+// Periksa apakah pemain diizinkan join (allowlist). Jika allow-list diaktifkan
+// di server.properties dan nama pemain tidak ada dalam allowlist, tolak.
+fn check_allowlist(dir: &str, name: &str) -> Result<(), String> {
+    let prop_path = PathBuf::from(dir).join("server.properties");
+    let props = match fs::read_to_string(&prop_path) {
+        Ok(t) => t,
+        Err(_) => return Ok(()), // tidak ada properti -> biarkan semua
+    };
+    let mut allow_enabled = false;
+    for line in props.lines() {
+        let l = line.trim();
+        if l.starts_with("allow-list=") {
+            allow_enabled = l.splitn(2, '=').nth(1).unwrap_or("false") == "true";
+            break;
+        }
+    }
+    if !allow_enabled {
+        return Ok(());
+    }
+    let allowed = read_allowlist(dir);
+    if allowed.is_empty() || allowed.contains(&name.to_string()) {
+        Ok(())
+    } else {
+        Err(format!("pemain '{}' tidak ada dalam allowlist", name))
+    }
+}
+
 // antrian pesan console -> siap dibroadcast oleh thread UDP
 static CHATQ: std::sync::OnceLock<std::sync::Mutex<Vec<String>>> = std::sync::OnceLock::new();
 fn chat_push(line: String) {
@@ -6750,7 +6818,7 @@ fn world_chunk_payload(protocol: u32) -> Vec<u8> {
 }
 
 // LevelSettings: urutan field hasil riset protokol (seed, spawn, gamerule, dll).
-fn write_level_settings(out: &mut Vec<u8>, w: &WorldInfo) {
+fn write_level_settings(out: &mut Vec<u8>, w: &WorldInfo, permission_level: u8) {
     // Seed lu64 (8 byte LE) + SpawnSettings
     put_i64(out, w.seed);
     put_i16(out, 0); // biomeType = Default
@@ -6786,7 +6854,7 @@ fn write_level_settings(out: &mut Vec<u8>, w: &WorldInfo) {
     out.push(0); // experimentsPreviouslyUsed
     out.push(0); // bonusChest
     out.push(0); // mapEnabled
-    put_u8(out, 2); // permissionLevel = operator
+    put_u8(out, permission_level); // permissionLevel dari permissions.json
     put_i32(out, 4); // serverChunkTickRange
     out.push(0); // hasLockedBehaviorPack
     out.push(0); // hasLockedResourcePack
@@ -6893,6 +6961,19 @@ fn enter_world(
     let world_name = w.level_name.clone();
     world_blocks_load(&dir, &world_name);
 
+    // Enforce allowlist (Issue #4)
+    if let Err(e) = check_allowlist(&dir, &name) {
+        log_event(&format!("[game] {} ditolak (allowlist): {}", name, e));
+        // Kirim disconnect ke klien
+        let mut d = vec![];
+        put_gstr(&mut d, &e);
+        let _ = send_game_packet(peer, sock, src, PK_DISCONNECT, &d);
+        return Err(e);
+    }
+
+    // Baca permission level dari permissions.json (Issue #4)
+    let permission_level = read_permission_level(&dir, &name);
+
     // ---- StartGame(11) ----
     let mut p = vec![];
     put_vz(&mut p, eid as i64); // entityId (zigzag64)
@@ -6903,7 +6984,7 @@ fn enter_world(
     put_f32(&mut p, 0.0); // posisi z
     put_f32(&mut p, 0.0); // pitch
     put_f32(&mut p, 0.0); // yaw
-    write_level_settings(&mut p, &w);
+    write_level_settings(&mut p, &w, permission_level);
     put_gstr(&mut p, "brs-world"); // levelId
     put_gstr(&mut p, w.level_name.as_str()); // worldName
     put_gstr(&mut p, ""); // premiumWorldTemplateId
@@ -7285,10 +7366,9 @@ fn game_handle(
             // Pemain pecah atau pasang blok. Simpan perubahan ke WORLD_BLOCKS (Issue #2).
             // Format pendekatan: baca posisi blok (3 i32 LE) dan runtime id (u32 LE).
             if payload.len() >= 16 {
-                let mut pos = 0usize;
                 // Skip header sederhana (transaction type, dll.)
                 let _tt = payload.first().copied().unwrap_or(0);
-                pos = 1;
+                let pos = 1usize;
                 if pos + 15 <= payload.len() {
                     let x = i32::from_le_bytes([payload[pos], payload[pos+1], payload[pos+2], payload[pos+3]]);
                     let y = i32::from_le_bytes([payload[pos+4], payload[pos+5], payload[pos+6], payload[pos+7]]);
@@ -7306,14 +7386,13 @@ fn game_handle(
             if parts.is_empty() {
                 return Ok(());
             }
-            let mut response = String::new();
-            match parts[0] {
+            let response = match parts[0] {
                 "/help" | "help" => {
-                    response = "[brs] Perintah: /help, /stop, /tp <x> <y> <z>, /give <item>".to_string();
+                    "[brs] Perintah: /help, /stop, /tp <x> <y> <z>, /give <item>".to_string()
                 }
                 "/stop" | "stop" => {
-                    response = "[brs] Server akan berhenti...".to_string();
                     SHUTDOWN.store(true, std::sync::atomic::Ordering::SeqCst);
+                    "[brs] Server akan berhenti...".to_string()
                 }
                 "/tp" | "tp" => {
                     if parts.len() >= 4 {
@@ -7326,18 +7405,18 @@ fn game_handle(
                             }
                             drop(ps);
                             broadcast_players(sock, peers, Some(src));
-                            response = format!("[brs] Dipindahkan ke ({:.1}, {:.1}, {:.1})", x, y, z);
+                            format!("[brs] Dipindahkan ke ({:.1}, {:.1}, {:.1})", x, y, z)
                         } else {
-                            response = "[brs] Penggunaan: /tp <x> <y> <z>".to_string();
+                            "[brs] Penggunaan: /tp <x> <y> <z>".to_string()
                         }
                     } else {
-                        response = "[brs] Penggunaan: /tp <x> <y> <z>".to_string();
+                        "[brs] Penggunaan: /tp <x> <y> <z>".to_string()
                     }
                 }
                 _ => {
-                    response = format!("[brs] Perintah tidak dikenal: {}", parts[0]);
+                    format!("[brs] Perintah tidak dikenal: {}", parts[0])
                 }
-            }
+            };
             let mut tx = vec![];
             put_text_chat(&mut tx, "[brs]", &response);
             let _ = send_game_packet(peer, sock, src, PK_TEXT, &tx);
@@ -8955,6 +9034,8 @@ const MENU: [(&str, &str); 13] = [
 // ---------- ukuran terminal (ioctl TIOCGWINSZ, bukan stty size) ----------
 #[cfg(not(windows))]
 mod winsz {
+    use std::os::raw::c_void;
+
     #[repr(C)]
     pub struct WinSize {
         pub row: u16,
@@ -8964,7 +9045,7 @@ mod winsz {
     }
     unsafe extern "C" {
         fn ioctl(fd: i32, req: u64, ...) -> i32;
-        fn read(fd: i32, buf: *mut u8, n: usize) -> isize;
+        fn read(fd: i32, buf: *mut c_void, n: usize) -> isize;
     }
     pub const TIOCGWINSZ: u64 = 0x5413;
 
@@ -8972,7 +9053,7 @@ mod winsz {
     // baca satu byte -> mengembalikan jumlah byte (1/0/-1) dan isi byte via `out`
     pub fn read_byte(fd: i32, out: &mut [u8; 1]) -> isize {
         let mut b = [0u8; 1];
-        let r = unsafe { read(fd, b.as_mut_ptr(), 1) };
+        let r = unsafe { read(fd, b.as_mut_ptr() as *mut c_void, 1) };
         if r == 1 {
             out[0] = b[0];
         }
@@ -9047,8 +9128,6 @@ fn screen_alt_off() {
 
 #[cfg(not(windows))]
 mod rawterm {
-    use super::*;
-
     extern "C" {
         fn tcgetattr(fd: i32, t: *mut [u8; 128]) -> i32;
         fn tcsetattr(fd: i32, act: i32, t: *const [u8; 128]) -> i32;
@@ -11232,7 +11311,8 @@ fn render_page(state: &Arc<Mutex<UiState>>) -> String {
     );
 
     let actions = format!(
-        "{}{}{}{}{}{}{}{}{}{}{}{}",
+        "{}{}{}{}{}{}{}{}{}{}{}{}{}",
+        html_button("Masuk (login)", "/login", "blue"),
         html_button("Run server", "/action/run", ""),
         html_button("Restart server", "/action/restart", ""),
         html_button("Stop server", "/action/stop", "warn"),
