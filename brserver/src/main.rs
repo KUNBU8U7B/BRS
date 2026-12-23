@@ -11168,6 +11168,41 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<UiState>>, dir: &s
         st.web_token.clone()
     };
 
+    // ---------- /login : form login + set cookie web_token ----------
+    let clean = path.split('?').next().unwrap_or("/");
+    if clean == "/login" {
+        if let Some(t) = query_value(&path, "token") {
+            if !t.is_empty() && t == token {
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: /\r\nSet-Cookie: web_token={}; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    t
+                );
+                stream.write_all(resp.as_bytes()).map_err(|e| e.to_string())?;
+                stream.flush().map_err(|e| e.to_string())?;
+                return Ok(());
+            }
+        }
+        let body = format!(
+            r#"<html><body style="font-family:monospace;padding:2rem">
+            <h2>Masuk Web UI BRS</h2>
+            <form method="get" action="/login">
+            <label>Token: </label><input name="token" type="password" required style="width:24rem">
+            <button type="submit">Masuk</button>
+            </form>
+            <p>Token ada di file <code>{}/web-token</code>.</p>
+            </body></html>"#,
+            dir
+        );
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.as_bytes().len(),
+            body
+        );
+        stream.write_all(resp.as_bytes()).map_err(|e| e.to_string())?;
+        stream.flush().map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+
     // Pengecekan autentikasi untuk endpoint /action/*
     let needs_auth = path.starts_with("/action/");
     if needs_auth && !token.is_empty() {
@@ -11179,10 +11214,10 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<UiState>>, dir: &s
                 Some((kv.next()?.trim().to_string(), kv.next()?.trim().to_string()))
             })
             .collect::<Vec<_>>();
-        if !check_web_auth(&headers, &token) {
+        if !check_web_auth(&headers, &path, &token) {
             let body = html_escape("Unauthorized");
             let response = format!(
-                "HTTP/1.1 401 Unauthorized\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nWWW-Authenticate: Bearer realm=\"brs\"\r\n\r\n<html><body><h2>401 Unauthorized</h2><p>Masukkan token Web UI di header <code>Authorization: Bearer <token></code>.</p><p>Token ada di file <code>{}/web-token</code>.</p></body></html>",
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nWWW-Authenticate: Bearer realm=\"brs\"\r\n\r\n<html><body style=\"font-family:monospace;padding:2rem\"><h2>401 Unauthorized</h2><p>Masukkan token Web UI di header <code>Authorization: Bearer <token></code>, lewat cookie <code>web_token</code>, atau lewat URL <code>?token=&lt;token&gt;</code>.</p><p>Atau buka <code>/login</code> untuk masuk via form.</p><p>Token ada di file <code>{}/web-token</code>.</p></body></html>",
                 body.len(),
                 dir
             );
@@ -11233,13 +11268,41 @@ fn load_or_make_web_token(dir: &str) -> String {
     token
 }
 
-// Periksa header Authorization: Bearer <token> pada request Web UI.
-// Jika token tidak cocok, kembalikan 401 Unauthorized.
-fn check_web_auth(headers: &[(String, String)], expected: &str) -> bool {
+// Periksa autentikasi Web UI: terima token lewat
+//   1. header Authorization: Bearer <token>
+//   2. cookie web_token=<token>
+//   3. query parameter ?token=<token>
+fn check_web_auth(headers: &[(String, String)], path: &str, expected: &str) -> bool {
+    // 1. Authorization: Bearer <token>
     for (k, v) in headers {
         if k.eq_ignore_ascii_case("authorization") {
             if let Some(rest) = v.strip_prefix("Bearer ") {
-                return rest == expected;
+                if rest == expected {
+                    return true;
+                }
+            }
+        }
+    }
+    // 2. Cookie: web_token=<token> (bisa ada banyak cookie dipisah ;)
+    for (k, v) in headers {
+        if k.eq_ignore_ascii_case("cookie") {
+            for part in v.split(';') {
+                let part = part.trim();
+                if let Some(rest) = part.strip_prefix("web_token=") {
+                    if rest == expected {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    // 3. Query parameter ?token=<token>
+    if let Some(qs) = path.split('?').nth(1) {
+        for param in qs.split('&') {
+            if let Some(rest) = param.strip_prefix("token=") {
+                if rest == expected {
+                    return true;
+                }
             }
         }
     }
