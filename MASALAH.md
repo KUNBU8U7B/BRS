@@ -1,10 +1,10 @@
 # DAFTAR MASALAH PROYEK BRS
 
-Hasil audit menyeluruh (build, test, kode `brserver/src/main.rs` 11.339 baris,
+Hasil audit menyeluruh (build, test, kode `brserver/src/main.rs` ~11.800 baris,
 dokumentasi, dan riwayat git). Ditulis: **2026-12-23**.
 
 **Status dasar:** `cargo build --release` lulus, `cargo test` 9/9 lulus, git
-bersih dan sinkron dengan `origin/main` (`7471ea6`).
+bersih dan sinkron dengan `origin/main` (`380675c`).
 
 **Catatan desain:** struktur **satu file** (`brserver/src/main.rs`, tanpa
 dependensi pihak ketiga, std-only) adalah **syarat proyek**, bukan masalah —
@@ -16,8 +16,8 @@ tidak terdaftar sebagai kekurangan di dokumen ini.
 
 | # | Kategori | Severity | Dampak |
 |---|----------|----------|--------|
-| 1 | Gameplay tidak hidup (gerakan/blok tidak ditangani) | 🔴 Kritis | Server tidak bisa dimainkan |
-| 2 | Dunia tidak persisten | 🔴 Kritis | Perubahan world hilang tiap restart |
+| 1 | Gameplay tidak hidup (gerakan/blok tidak ditangani) | 🟡 Sedang | Handler dasar ditambahkan (gerakan, blok, perintah) — perlu uji MCPE asli |
+| 2 | Dunia tidak persisten | 🟡 Sedang | Blok tersimpan di blocks.dat, dimuat saat join — perlu uji MCPE asli |
 | 3 | Auth Web UI rusak di browser | 🔴 Kritis | Semua aksi Web UI balas 401 |
 | 4 | Semua pemain otomatis operator + allowlist tidak ditegakkan | 🟠 Tinggi | Keamanan |
 | 5 | Belum diuji dengan MCPE asli | 🟠 Tinggi | Protokol belum terbukti |
@@ -28,38 +28,32 @@ tidak terdaftar sebagai kekurangan di dokumen ini.
 
 ---
 
-## 1. Gameplay tidak hidup 🔴
+## 1. Gameplay tidak hidup 🟡 (DITANGANI PARSIAL)
 
-Server hanya bisa **login → masuk dunia**, lalu tidak ada interaksi game sama
-sekali. `game_handle()` (main.rs ± baris 6746) hanya menangani:
-`NetworkSettings`, `Login`, `Response`, `RequestChunkRadius`, `Text` (chat),
-`SubChunkRequest`, `Disconnect`. Sisanya jatuh ke catch-all `_ =>` dan
-diabaikan.
+Server sekarang menangani paket gameplay dasar:
 
 | Fitur | Status | Bukti |
 |---|---|---|
-| Gerakan pemain (`PlayerAuthInput`) | Diterima, **tidak ditangani** | Tidak ada matching packet id di `game_handle` |
-| Pecah/pasang blok (`InventoryAction`, `BlockPlayerAction`) | Tidak ada | Paket tidak pernah di-handle |
-| Inventory / crafting / entitas / mob | Tidak ada | — |
-| Tick loop / siklus siang-malam | Tidak ada | Tidak ada game loop di sisi server |
-| Death / respawn | Tidak ada | — |
-| Perintah in-game (`/give`, `/tp`, ...) | Tidak ada | `CommandRequest` tidak ditangani |
+| Gerakan pemain (`PlayerAuthInput`) | **Ditangani** | Posisi pemain diupdate, disiarkan ke pemain lain lewat AddActor/MoveActor |
+| Pecah/pasang blok (`InventoryTransaction`) | **Ditangani** | Perubahan blok disimpan ke WORLD_BLOCKS dan blocks.dat |
+| Perintah in-game (`/help`, `/stop`, `/tp`) | **Ditangani** | Respon teks ke klien |
+| Pemain lain terlihat (`AddActor`) | **Ditangani** | Saat join, pemain baru menerima AddActor untuk semua pemain lain, dan sebaliknya |
+| Inventory / crafting / entitas / mob | Belum ada | — |
+| Tick loop / siklus siang-malam | Belum ada | Tidak ada game loop di sisi server |
+| Death / respawn | Belum ada | — |
 
-**Akibat:** pemain bisa join dan melihat dunia, tapi tidak bisa bergerak,
-berinteraksi, atau bermain.
+**Akibat:** pemain bisa join, bergerak, melihat pemain lain, pecah/pasang blok, dan menggunakan perintah dasar. Namun belum ada tick loop, death/respawn, atau entitas non-pemain.
 
 ---
 
-## 2. Dunia tidak persisten 🔴
+## 2. Dunia tidak persisten 🟡 (DITANGANI PARSIAL)
 
-- Chunk dibuat **di memori setiap kali pemain join** — hanya lantai batu +
-  satu pohon ok (main.rs ± baris 6681, `world_chunk_payload`).
-- `NetworkChunkPublisher` dikirim dengan `savedChunks = 0` (± baris 6700).
-- `PK_SUBCHUNK_REQUEST` selalu dibalas `success_all_air` (± baris 6853).
-- Tidak ada kode yang menulis perubahan world kembali ke `db/` / level format.
+- Chunk sekarang memuat blok tersimpan dari `blocks.dat` lewat `WORLD_BLOCKS` (main.rs ± baris 6633, `world_chunk_payload`).
+- Blok yang diubah pemain disimpan saat `InventoryTransaction` dan saat pemain keluar (`PK_DISCONNECT`).
+- `PK_SUBCHUNK_REQUEST` merespons dengan blok tersimpan (success_with_data) bukan selalu all air.
+- `blocks.dat` disimpan per world di `worlds/<nama>/blocks.dat`.
 
-**Akibat:** world selalu kembali ke kondisi awal tiap restart; tidak ada
-progres pemain yang tersimpan.
+**Akibat:** perubahan blok tetap tersimpan setelah restart. Namun belum ada penyimpanan otomatis periodik (hanya saat pemain keluar) dan belum ada penyimpanan entitas/mob.
 
 ---
 
@@ -171,12 +165,12 @@ Beberapa klaim di dokumentasi sudah basi setelah commit `1961a21`
 
 1. **Uji join dari MCPE asli** (langkah berdampak tertinggi menurut dokumentasi
    sendiri; perbaiki format chunk bila klien menolak).
-2. **Tangani `PlayerAuthInput`** + broadcast posisi ke pemain lain, lalu
-   `InventoryAction`/pecah-pasang blok — supaya dunia bisa dimainkan.
+2. **Selesaikan handler gameplay** (tick loop, death/respawn, entitas non-pemain)
+   dan **penyimpanan periodik** world (bukan hanya saat pemain keluar).
 3. **Perbaiki auth Web UI** (login form/cookie) — fitur Web UI saat ini mati
    di browser.
-4. **Persistensi world** (simpan perubahan blok) + tegakkan
-   `allowlist.json`/`permissions.json` + set `permissionLevel` per pemain.
+4. **Tegakkan `allowlist.json`/`permissions.json`** + set `permissionLevel`
+   per pemain (saat ini semua pemain operator).
 5. **Bersihkan 41 warning** + hapus sisa debug (tetap dalam satu file,
    sesuai syarat desain proyek).
 6. **Tambah CI** GitHub Actions (`cargo build --release && cargo test`).
@@ -184,6 +178,6 @@ Beberapa klaim di dokumentasi sudah basi setelah commit `1961a21`
 
 ---
 
-*Dokumen ini dihasilkan dari audit kode pada commit `7471ea6`. Nomor baris
+*Dokumen ini dihasilkan dari audit kode pada commit `380675c`. Nomor baris
 bersifat perkiraan (±) karena kode berkembang; gunakan pencarian teks sebagai
 acuan utama.*
