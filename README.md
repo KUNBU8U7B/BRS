@@ -534,7 +534,7 @@ AN-UI/                 <- direktori proyek
 ├── dokumentasi-ui-mc.md    <- analisis UI/UX Minecraft Bedrock (BAGIAN I–V)
 ├── brserver/                 <- kode server (satu file)
 │   ├── Cargo.toml            <- [dependencies] kosong
-│   └── src/main.rs           -> seluruh kode (~8.600 baris)
+│   └── src/main.rs           -> seluruh kode (~12.000 baris)
 ├── .brs / .mcserver          <- launcher singkat
 └── mcserver/                 <- folder server contoh (world, properties, keys, logs)
 ```
@@ -563,8 +563,9 @@ jika menemukan masalah.
 * **Belum diuji join dengan MCPE asli sampai masuk dunia penuh** — protokol
   login sudah terverifikasi melalui alat uji (probe) sendiri, tetapi belum
   dicoba langsung dari aplikasi Minecraft Bedrock di HP.
-* **ItemRegistry masih minimal** (kosong). Terrain saat ini chunk datar
-  sederhana (udara + lantai batu).
+* **ItemRegistry diisi** (8 entitas blok/item sesuai protokol). Terrain saat ini
+  chunk datar: section 7 lantai batu, section 8 udara + pohon ok kecil (batang +
+  daun) di tengah chunk.
 * **WebRTC relay/TURN belum ada**. Koneksi dari internet sangat bergantung
   pada NAT/port forward yang benar. Jika operator pakai CGNAT, join dari luar
   tidak akan bekerja tanpa VPS/relay.
