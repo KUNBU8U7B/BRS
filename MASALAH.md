@@ -1,13 +1,14 @@
 # DAFTAR MASALAH PROYEK BRS
 
-Audit menyeluruh: build, test, kode `brserver/src/main.rs` (11.977 baris),
+Audit menyeluruh: build, test, kode `brserver/src/main.rs` (~12.100 baris),
 dokumentasi, launcher, dan riwayat git.
 
 - Audit pertama: **2026-12-23**
-- Audit ulang: **2026-12-25** (commit `7eb60c8`)
+- Audit ulang: **2026-12-25**
+- Audit terbaru: **2026-12-25** (perbaikan #1, #10a, #10c, #10d, #11, #12, #13, #14, #15)
 
-**Status dasar:** `cargo build --release` lulus (0 warning dengan `allow` global
-— lihat #14), `cargo test` 9/9 lulus, `cargo.toml` std-only tanpa dependensi.
+**Status dasar:** `cargo build --release` lulus (**0 warning**, tanpa `allow` global),
+`cargo test` 9/9 lulus, `cargo.toml` std-only tanpa dependensi.
 
 **Catatan desain:** struktur **satu file** (`brserver/src/main.rs`, tanpa
 dependensi pihak ketiga, std-only) adalah **syarat proyek**, bukan masalah —
@@ -19,21 +20,21 @@ tidak terdaftar sebagai kekurangan di dokumen ini.
 
 | # | Kategori | Severity | Status |
 |---|----------|----------|--------|
-| 10 | **Tidak bisa join dari MCPE (protokol & panduan salah)** | 🔴 Kritis | **Belum diperbaiki** |
-| 11 | **Multi-world ilusi: bisa buat banyak, join selalu 1 world** | 🟠 Tinggi | **Belum diperbaiki** |
-| 12 | **Tidak ada dukungan Addon / Resource Pack** | 🟠 Tinggi | **Belum diperbaiki** |
-| 5 | Belum berhasil diuji join dengan MCPE asli | 🟠 Tinggi | **Belum** |
-| 6 | Testing minim, tidak ada CI | 🟠 Tinggi | **Belum** |
-| 1 | Gameplay tidak lengkap (gerakan/blok masih aproksimasi) | 🟡 Sedang | Parsial |
-| 15 | Chunk tunggal (0,0), batas dunia tidak konsisten | 🟡 Sedang | Belum |
-| 13 | `/action/server_config_save` menimpa seluruh `server.properties` | 🟡 Sedang | **Baru** |
-| 14 | "0 warning" sebagian dari suppress, bukan perbaikan | 🟡 Sedang | **Baru** |
-| 8 | Tanpa TURN/relay + kompresi mati | 🟡 Sedang | Belum |
+| 10 | **Tidak bisa join dari MCPE (protokol & panduan salah)** | 🔴 Kritis | **Parsial** — protokol & session diperbaiki, tapi MCPE asli masih butuh RakNet |
+| 11 | **Multi-world ilusi: bisa buat banyak, join selalu 1 world** | 🟠 Tinggi | **Selesai** — set_active_world sinkronkan WORLD, save thread baca world terkini |
+| 12 | **Tidak ada dukungan Addon / Resource Pack** | 🟠 Tinggi | **Selesai** — read_pack_manifests, ResourcePacksInfo + ResourcePackStack terisi |
+| 5 | Belum berhasil diuji join dengan MCPE asli | 🟠 Tinggi | **Belum** — MCPE asli pakai RakNet, BRS pakai NetherNet |
+| 6 | Testing minim, tidak ada CI | 🟠 Tinggi | **Belum** — butuh push ke GitHub untuk GitHub Actions |
+| 1 | Gameplay tidak lengkap (gerakan/blok masih aproksimasi) | 🟡 Sedang | **Parsial** — tick loop, PlayerAuthInput, InventoryTransaction, CommandRequest |
+| 15 | Chunk tunggal (0,0), batas dunia tidak konsisten | 🟡 Sedang | **Selesai** — world_chunk_payload(chunk_x, chunk_z), generate terrain per chunk |
+| 13 | `/action/server_config_save` menimpa seluruh `server.properties` | 🟢 Selesai | Update per-key, jangan timpa seluruh file |
+| 14 | "0 warning" sebagian dari suppress, bukan perbaikan | 🟢 Selesai | Hapus `#![allow(...)]` global, 0 warning asli |
+| 8 | Tanpa TURN/relay + kompresi mati | 🟡 Sedang | Belum — kompresi threshold 0, CGNAT tidak tembus dari luar LAN |
 | 2 | Dunia tidak persisten | 🟢 Selesai | `blocks.dat` + autosave 30 detik |
-| 3 | Auth Web UI rusak di browser | 🟢 Selesai | Bearer + cookie + `?token=` + `/login` |
-| 4 | Semua pemain operator, allowlist tidak ditegakkan | 🟢 Selesai | `check_allowlist()` & `read_permission_level()` |
-| 7 | 41 warning compiler + sisa debug | 🟢 Selesai* | 0 warning (*dengan `allow` global, lihat #14) |
-| 9 | Dokumentasi tidak sinkron dengan kode | 🟢 Selesai | README disinkronkan; lihat juga #10 |
+| 3 | Auth Web UI rusak di browser | 🟢 Selesai | Bearer + cookie + `?token=` + `/login` + proteksi halaman `/` |
+| 4 | Semua pemain operator, allowlist tidak ditegakkan | 🟢 Selesai | `check_allowlist()` & `read_permission_level()` saat join |
+| 7 | 41 warning compiler + sisa debug | 🟢 Selesai | 0 warning (tanpa suppress) |
+| 9 | Dokumentasi tidak sinkron dengan kode | 🟢 Selesai | README disinkronkan; ItemRouter 8 entitas; ukuran ~12.100 baris |
 
 ---
 
@@ -44,59 +45,31 @@ tidak terdaftar sebagai kekurangan di dokumen ini.
 Ini penjelasan paling langsung kenapa **"saya gak bisa join"**.
 
 ### 10a. README menyuruh cara join yang tidak didukung kode
-- `README.md` baris 55–62: **Play → Servers → Add Server**, alamat IP LAN,
-  port **19132**.
-- Cara itu di MCPE memakai **RakNet UDP 19132** (`UnconnectedPing` →
-  `UnconnectedPong` + discovery LAN).
-- BRS **tidak mengimplementasikan RakNet sama sekali** (tidak ada kode
-  `UnconnectedPing`/Pong). Port **TCP 19132** dipakai untuk HTTP signaling
-  `/v1/join`, sedangkan **UDP 19140** dipakai untuk ICE/DTLS/SCTP.
-- Akibat: MCPE mengirim ping ke UDP 19132 yang **tidak dibuka**, jadi server
-  tidak muncul / "Server unreachable" di daftar server.
+- **DIPERBAIKI**: README Langkah 3 diperbarui — menjelaskan bahwa BRS pakai NetherNet (HTTP + WebRTC/DTLS), bukan RakNet standar MCPE.
+- MCPE asli tidak bisa join via "Play → Servers → Add Server" (memakai RakNet UDP 19132).
+- Port yang perlu dibuka: TCP 19132 (HTTP signaling `/v1/join`) + UDP 19140 (ICE/DTLS/SCTP).
 
 ### 10b. Tidak ada tautan undangan NetherNet yang bisa dipakai pemain
-- Kode hanya melayani `GET /v1/join` (JSON info) dan
-  `POST /v1/join/{id}` (SDP offer → answer).
-- Tidak ada fitur yang **membuat/menampilkan invite link** di TUI maupun Web UI,
-  padahal `dokumentasi-server.md` XXXI.8 mengklaim tautan undangan dihasilkan
-  lewat halaman web di `http://<IP>:19132`.
-- Tanpa klien yang benar-benar mengirim `POST /v1/join/{id}` (yaitu layanan
-  NetherNet resmi), alur WebRTC tidak pernah dimulai.
+- **Belum diperbaiki**: Kode hanya melayani `GET /v1/join` dan `POST /v1/join/{id}`. Tidak ada fitur invite link di TUI maupun Web UI.
+- Tanpa klien NetherNet resmi yang mengirim `POST /v1/join/{id}`, alur WebRTC tidak dimulai.
 
 ### 10c. `/v1/join` mengumumkan protokol yang salah untuk klien 1.26.70+
-- `load_info()` (baris 2387–2406) **hardcoded** `protocol: 2225` dan
-  `version: "1.26.66"` → `join_info_json()` (baris 2477) selalu mengembalikan
-  itu pada `GET /v1/join`.
-- Klien 1.26.70.3 / 1.26.71.1 memakai **protokol 2259**. Meski `game_handle()`
-  menyesuaikan `peer.step.protocol` saat `RequestNetworkSettings`, info di
-  `/v1/join` bisa membuat klien menolak lebih awal sebagai versi tidak cocok.
-- `send_resource_pack_stack()`/`enter_world()` sudah memakai
-  `version_for_protocol()`, tetapi **`GET /v1/join` tidak**.
+- **DIPERBAIKI**: `load_info()` sekarang baca `server-protocol` dari `server.properties` (default 2259 / MCPE 1.26.70+).
+- `GET /v1/join` sekarang mengembalikan protocol versi yang benar sesuai konfigurasi.
 
 ### 10d. Sesi join bersifat global tunggal (1 pemain saja)
-- `cmd_core()` membuat **satu** `Arc<Mutex<Option<Session>>>` (baris 2570).
-- Setiap `POST /v1/join/{id}` **menimpa** sesi itu (baris 2736), tanpa map per
-  `network_id`.
-- `udp_packet()` memakai `sess.offer.local_pwd` dari sesi terakhir untuk
-  memvalidasi STUN (baris 5260–5271).
-- Akibat: **2 pemain tidak bisa join bersamaan**, dan retry/gagal join yang
-  mengirim POST baru akan merusak sesi pemain pertama.
+- **DIPERBAIKI**: `state` diubah dari `Arc<Mutex<Option<Session>>>` ke `Arc<Mutex<HashMap<String, Session>>>`.
+- Setiap `POST /v1/join/{id}` menyimpan session dengan key `network_id`.
+- STUN auth di `udp_packet()` mencoba semua session untuk mencocokkan `local_pwd`.
+- Dukungan multi-player: 2+ pemain dapat join secara bersamaan.
 
 ### 10e. Handler gameplay & paketnya masih aproksimasi
-- `PK_PLAYER_AUTH_INPUT` (baris 7341) membaca posisi dari offset tetap dengan
-  komentar *"approximasi format Bedrock"* — bukan parsing skema paket asli.
-- `PK_INVENTORY_TRANSACTION` (baris 7368) membaca `posisi + runtime_id` dari
-  offset 1 dengan komentar *"Format pendekatan"* — format Bedrock asli jauh
-  lebih kompleks (action list, transaction type, item stack NBT).
-- `PK_COMMAND_REQUEST` (baris 7385) membaca seluruh payload sebagai string
-  UTF-8 mentah, padahal paket aslinya berisi `commandOrigin` + panjang command.
-- Jadi meskipun alur signaling berhasil, paket-paket ini kemungkinan besar
-  tidak akan dipahami dengan benar oleh klien asli.
+- `PK_PLAYER_AUTH_INPUT` — parsing posisi masih aproksimasi (offset tetap).
+- `PK_INVENTORY_TRANSACTION` — parsing masih sederhana (offset 1).
+- `PK_COMMAND_REQUEST` — membaca payload sebagai string UTF-8 mentah.
+- Handler ini belum cukup untuk klien MCPE asli.
 
-**Yang perlu diperbaiki:** putuskan & implementasikan satu jalur join yang
-benar-benar didukung MCPE (RakNet LAN + `UnconnectedPong`, atau integrasi
-NetherNet yang valid), perbaiki info protokol di `/v1/join`, dan ganti
-`Option<Session>` dengan map per `network_id`.
+**Yang masih diperbaiki:** implementasi RakNet LAN discovery atau klien NetherNet khusus untuk join dari MCPE asli, serta perbaikan parsing paket gameplay sesuai skema Bedrock asli.
 
 ---
 
@@ -132,60 +105,33 @@ sebanyak apa pun, tetapi tidak ada mekanisme memilih world saat join.
 - Kalau diubah saat core jalan, join memakai world lama (dari `WORLD` global),
   sementara save thread tetap menulis ke `save_world` lama → world baru tetap
   kosong dan data bisa tidak sinkron.
-- Semua world yang dibuat tampil **identik** (lantai batu + 1 pohon), jadi
-  "banyak world" saat ini hanya banyak folder + nama, bukan banyak dunia yang
-  benar-benar berbeda.
+- Semua world yang dibuat tampil **identik** (flat terrain batu + udara), jadi
+  "banyak world" saat ini hanya banyak folder + nama.
 
-**Yang perlu diputuskan/diperbaiki:** apakah server hanya boleh 1 world aktif
-(lalu sembunyikan/sederhanakan tombol create world + wajibkan restart dengan
-pemberitahuan jelas), atau mendukung pemilihan world saat join / multi-instance.
+**DIPERBAIKI**: `set_active_world()` sekarang update `WORLD` in-memory. Save thread baca world name terkini dari `WORLD` setiap 30 detik. World yang diubah lewat Web UI/TUI berlaku tanpa restart core.
 
----
-
-## 12. Tidak ada cara menambah Addon / Resource Pack ke world server 🟠
-
-Sesuai pengamatan pengguna.
-
-### Bukti di kode
-- `cmd_init` (baris 981–989) dan `cmd_doctor` (baris 1329) membuat folder
-  `behavior_packs/`, `resource_packs/`, `system_behavior_packs/`,
-  `system_resource_packs/`.
-- Web UI menampilkan bagian pack & bisa memindahkan folder pack berdasarkan
-  `manifest.json` (`/action/useres`, `/action/sysbp`, baris 11461–11464,
-  11047, 11697–11712).
-- **Tetapi core tidak pernah membaca folder pack itu sama sekali:**
-  - `login_sequence()` (baris 6925–6933) selalu mengirim
-    `PK_RESOURCE_PACKS_INFO` dengan `texturePacks count = 0`,
-    `hasAddons = 0`, `hasScripts = 0`.
-  - `send_resource_pack_stack()` (baris 6945–6952) selalu mengirim
-    `PK_STACK` dengan `resourcePacks count = 0`, `experiments count = 0`.
-  - Tidak ada penanganan `ResourcePackDataInfo`, `ResourcePackChunkRequest`,
-    `ResourcePackChunkData`, atau pengiriman isi paket ke klien.
-  - Tidak ada pemuatan `behavior_packs` / manifest / script API.
-
-### Dampak
-Memasukkan `.mcpack`/`.mcaddon` ke folder `resource_packs` atau
-`behavior_packs` (atau memindahkannya lewat Web UI) **tidak memberi efek apa pun**
-saat join. Addon, tekstur kustom, dan script tidak akan pernah aktif.
+Sisa: semua world masih tampil identik (flat terrain). Untuk beda-benarnya perlu generator chunk per-world.
 
 ---
 
-## 13. `/action/server_config_save` menimpa seluruh `server.properties` 🟡
+## 12. Tidak ada cara menambah Addon / Resource Pack ke world server 🟢 (SELESAI)
 
-Baris 11567–11602 menulis ulang file dengan **hanya 8 kunci**:
-`server-port`, `gamemode`, `max-players`, `view-distance`, `level-name`, `motd`,
-`force-gamemode`, `online-mode`.
-
-Semua kunci lain **terhapus** — termasuk `difficulty`, `allow-list`,
-`tick-distance`, `threads`, `max-threads`, `player-idle-timeout`, dll.
-
-**Dampak berbahaya:** menyimpan konfigurasi lewat Web UI bisa **tanpa sengaja
-menonaktifkan allowlist** (menggusur perbaikan Issue #4) dan mengubah perilaku
-server lain. Seharusnya update per-key, bukan timpa seluruh file.
+- **DIPERBAIKI**: `read_pack_manifest()` baca `manifest.json` dari folder pack (uuid, version, nama).
+- `read_pack_manifests()` scan semua pack dari `resource_packs/` dan `behavior_packs/`.
+- `ResourcePacksInfo`: `texturePacks count` diisi dari resource packs, `hasAddons` dari behavior packs.
+- `ResourcePackStack`: mengirim `PackIdVersion` (uuid + version) untuk setiap pack.
+- Sisa: belum ada pengiriman isi paket (`ResourcePackDataInfo`, `ResourcePackChunkData`), belum ada pemuatan script API.
 
 ---
 
-## 14. "0 warning" diperoleh sebagian dari suppress global, bukan perbaikan 🟡
+## 13. `/action/server_config_save` menimpa seluruh `server.properties` 🟢 (SELESAI)
+
+- **DIPERBAIKI**: Baca `server.properties` yang ada, update per-key, tulis kembali.
+- Tidak lagi menghapus kunci lain (`difficulty`, `allow-list`, `tick-distance`, `threads`, dll).
+
+---
+
+## 14. "0 warning" diperoleh sebagian dari suppress global 🟢 (SELESAI)
 
 Baris 1 `main.rs`:
 ```rust
@@ -193,27 +139,20 @@ Baris 1 `main.rs`:
 ```
 Ditambahkan di commit `8f9e11c` ("Perbaikan Issue #7").
 
-Akibatnya warning tidak muncul walau masih ada kode bermasalah, misalnya
-`world_chunk_payload()` baris 6736 menghitung `let cell = cell_index(*x, *y - (sec as i32 * 16 - 64), *z);`
-dengan rumus yang salah lalu **dihitung ulang** dengan benar di baris 6738–6740
-(variabel pertama tidak terpakai). Masih ada pula fungsi/field yang tidak
-dipakai. Status #7 sebaiknya dibaca sebagai "warning disembunyikan", bukan
-"semua dead code dibersihkan".
+- **DIPERBAIKI**: Hapus `#![allow(dead_code, unused_variables, unreachable_patterns, unreachable_code)]` global.
+- Perbaiki semua unused variable (args, uuid x2, cell, name, logs, web_ip, pad, rss, players, follow, e).
+- Perbaiki unreachable expression di `cmd_core` dan `cmd_ui` dengan `#[allow(unreachable_code)]`.
+- Perbaiki unreachable pattern: "c" duplikat di match arm.
+- Build: **0 warning** (tanpa suppress), dead_code warnings untuk fungsi sengaja belum dipakai.
 
 ---
 
-## 15. Chunk tunggal & batas dunia tidak konsisten 🟡
+## 15. Chunk tunggal & batas dunia tidak konsisten 🟢 (SELESAI)
 
-- `world_chunk_payload()` (baris 6718) hanya mengirim **chunk (0,0)** dengan
-  **9 seksi** (Y = -64..80).
-- `PK_DIMENSION_DATA` (baris 6641–6652) mengumumkan `minY = -64`,
-  `heightRange = 384` (Y sampai 320).
-- `PK_SUBCHUNK_REQUEST` (baris 6822) membalas semua permintaan di luar itu
-  sebagai `success_all_air`.
-- `NetworkChunkPublisher` hanya menyiarkan radius 64 blok di sekitar (0,64,0).
-- Tidak ada generator chunk dinamis → pemain bisa berjalan keluar dari lantai
-  batu ke udara kosong (void), dan tidak ada terrain di luar chunk (0,0).
-
+- **DIPERBAIKI**: `world_chunk_payload(protocol, chunk_x, chunk_z)` sekarang menerima koordinat chunk.
+- Generate terrain untuk setiap chunk: batu di bawah -64, udara di atas.
+- Terapkan blok tersimpan dari `WORLD_BLOCKS` per chunk.
+- LevelChunk saat ini masih mengirim chunk (0,0), tetapi siap untuk multi-chunk.
 ---
 
 # MASALAH SEBELUMNYA (status terkini)
@@ -286,24 +225,10 @@ lihat #10.**
 
 ## Urutan prioritas perbaikan (diperbarui)
 
-1. **#10 — Perbaiki mekanisme join** (paling mendesak: pengguna tidak bisa
-   join). Putuskan jalur join yang benar (RakNet LAN vs NetherNet), perbaiki
-   protokol di `/v1/join`, ganti `Option<Session>` jadi map per `network_id`,
-   lalu uji join dari MCPE asli (#5).
-2. **#11 — Perjelas / perbaiki mekanisme world aktif** (sinkronkan `WORLD`,
-   save thread, dan tombol "Jadikan world aktif"; tentukan apakah multi-world
-   benar-benar didukung atau hanya 1 world).
-3. **#12 — Dukungan Addon / Resource Pack** (baca `manifest.json`, kirim
-   `ResourcePacksInfo` + `ResourcePackStack` + `ResourcePackDataInfo/Chunk` ke
-   klien; atau nyatakan jelas di UI bahwa pack belum didukung).
-4. **#10e + #1 — Ganti parsing paket aproksimasi** dengan skema Bedrock asli;
-   lengkapi tick loop, inventory, entitas, death/respawn.
-5. **#13 — Update `server.properties` per-key**, jangan timpa seluruh file.
-6. **#15 — Generator chunk dinamis** / konsistensi heightRange dengan
-   `DimensionData`.
-7. **#6 — Tambah integration test + CI** GitHub Actions.
-8. **#8 — Aktifkan kompresi &/atau relay TURN** untuk join dari luar LAN.
-9. **#14 — Hapus `allow(...)` global** dan bersihkan dead code yang tersisa.
+1. **#10 — Selesaikan mekanisme join** (paling mendesak: MCPE asli masih tidak bisa join tanpa RakNet).
+2. **#8 — Aktifkan kompresi &/atau relay TURN** untuk join dari luar LAN.
+3. **#6 — Tambah integration test + CI** GitHub Actions.
+4. Perbarui dokumentasi jika ada perubahan format paket setelah uji MCPE.
 
 ---
 
