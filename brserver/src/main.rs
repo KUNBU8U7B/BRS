@@ -2643,14 +2643,24 @@ pub fn cmd_core(args: &[String]) -> Result<bool, String> {
     // Simpan world secara periodik (Issue #2: persistensi dunia)
     // Setiap 30 detik simpan blok yang diubah ke blocks.dat.
     let save_dir = dir.clone();
-    let save_world = info.level.clone();
     thread::spawn(move || {
         loop {
             thread::sleep(std::time::Duration::from_secs(30));
             if SHUTDOWN.load(std::sync::atomic::Ordering::SeqCst) {
                 break;
             }
-            world_blocks_save(&save_dir, &save_world);
+            // Baca world name terkini dari WORLD (bisa diubah lewat set_active_world)
+            let current_world = {
+                let w = WORLD.get_or_init(|| std::sync::Mutex::new(WorldInfo {
+                    level_name: "Bedrock level".to_string(),
+                    seed: 0,
+                    gamemode: 0,
+                    motd: "Server brs".to_string(),
+                    version: "1.26.60".to_string(),
+                })).lock().unwrap_or_else(|e| e.into_inner());
+                w.level_name.clone()
+            };
+            world_blocks_save(&save_dir, &current_world);
         }
     });
 
@@ -10893,7 +10903,20 @@ pub fn set_active_world(dir: &str, name: &str) -> Result<(), String> {
     if !done {
         out.push_str(&format!("level-name={}\n", name));
     }
-    write_file(&path, out.as_bytes())
+    write_file(&path, out.as_bytes())?;
+    
+    // Sinkronkan WORLD in-memory agar core yang berjalan juga terpengaruh
+    if let Ok(mut w) = WORLD.get_or_init(|| std::sync::Mutex::new(WorldInfo {
+        level_name: name.to_string(),
+        seed: 0,
+        gamemode: 0,
+        motd: "Server brs".to_string(),
+        version: "1.26.60".to_string(),
+    })).lock() {
+        w.level_name = name.to_string();
+    }
+    
+    Ok(())
 }
 
 fn world_state(w: &PathBuf) -> String {
