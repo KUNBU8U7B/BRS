@@ -54,14 +54,21 @@ Folder server otomatis dipakai: **`~/mcserver`** (world `worlds/world/level.dat`
 
 ### Langkah 3: Join dari MCPE
 
-Buka Minecraft Bedrock di HP → **Play → Servers → Add Server**:
-- **Server Name:** brs
-- **Server Address:** IP LAN HP kamu (lihat di TUI bagian NETWORK → LAN, mis. `192.168.1.2`)
-- **Port:** 19132
+**Penting:** BRS menggunakan protokol **NetherNet** (HTTP + WebRTC/DTLS), **bukan RakNet** standar MCPE. Karena itu, MCPE tidak bisa join melalui layar "Servers → Add Server" biasa (yang memakai RakNet UDP 19132).
 
-Klik **Save** → pilih server → **Join**.
+Untuk join, Anda memerlukan klien yang mendukung NetherNet signaling:
+1. Pastikan server berjalan: `~/.brs` (atau `brs c`)
+2. Cek IP LAN: `brs ip` atau lihat TUI bagian NETWORK → LAN
+3. Server menyediakan info join di: `http://<IP-LAN>:19132/v1/join` (HTTP GET)
+4. Klien NetherNet mengirim SDP offer via `POST /v1/join/<id>` dan memulai WebRTC DTLS/SCTP
 
-Jika tidak bisa, lihat bagian **Troubleshooting** di bawah.
+Port yang harus dibuka/di-forward:
+- **TCP 19132** — HTTP signaling (GET /v1/join, POST /v1/join/<id>)
+- **UDP 19140** — ICE/DTLS/SCTP transport
+
+Jika tidak bisa join, lihat bagian **Troubleshooting** di bawah.
+
+**Catatan:** Protokol login telah diverifikasi dengan alat uji (probe) bawaan, tetapi join dari aplikasi MCPE asli belum berhasil karena MCPE asli memakai RakNet, bukan NetherNet. Ini adalah keterbatasan protokol yang perlu diatasi dengan implementasi RakNet LAN discovery atau klien NetherNet khusus.
 
 ---
 
@@ -516,7 +523,7 @@ Contoh isi:
 | Masalah | Kemungkinan Penyebab | Solusi |
 |---------|---------------------|--------|
 | Server tidak bisa start | Port sudah dipakai | Ganti port: `brs go --port 20000 --udp-port 20100` |
-| MCPE tidak bisa join | IP salah / port tidak dibuka | Cek `brs ip`, pastikan IP LAN benar, port forward 19132/19140 |
+| MCPE tidak bisa join | IP salah / port tidak dibuka / MCPE pakai RakNet bukan NetherNet | Cek `brs ip`, pastikan IP LAN benar, port forward TCP 19132 + UDP 19140. MCPE asli belum bisa join (perlu RakNet atau klien NetherNet khusus) |
 | Web UI tidak muncul | Port 19131 tidak nyala | Tekan `2` di TUI atau jalankan `brs w` |
 | IP publik tidak terdeteksi | Internet/STUN terblokir | Cek `brs ip`, pastikan HP terkoneksi internet |
 | CGNAT (tidak bisa dari luar) | Operator membagi IP | Pakai VPS ber-IP publik atau relay/tunnel |
