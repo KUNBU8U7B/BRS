@@ -6740,28 +6740,27 @@ fn oak_tree_cells() -> Vec<(usize, u32)> {
 
 // Chunk dunia dengan lantai batu + pohon ok di tengah.
 // Section 0..6 udara, section 7 lantai batu, section 8 udara + pohon.
-fn world_chunk_payload(protocol: u32) -> Vec<u8> {
+fn world_chunk_payload(protocol: u32, chunk_x: i32, chunk_z: i32) -> Vec<u8> {
     const SECTIONS: u8 = 9;
     let mut b = vec![];
     let air_id = block_air(protocol) as u32;
     let stone_id = block_stone(protocol) as u32;
-    let log_id = 103u32;  // oak_log runtime id (sesuai item_entries)
-    let leaf_id = 104u32; // oak_leaves runtime id
 
-    // Kumpulkan blok tersimpan yang berada dalam chunk (0,0) dari WORLD_BLOCKS.
-    // Kunci: section Y -> daftar (indeks sel 0..4095, runtime id).
+    // World origin untuk chunk ini (minY = -64)
+    let wx0 = chunk_x * 16;
+    let wz0 = chunk_z * 16;
+
+    // Kumpulkan blok tersimpan yang berada dalam chunk ini dari WORLD_BLOCKS.
     let mut saved_by_section: Vec<Vec<(usize, u32)>> = vec![Vec::new(); SECTIONS as usize];
     let wb = world_blocks_ref();
     for ((x, y, z), id) in wb.iter() {
-        // Chunk (0,0): x 0..15, z 0..15
-        if *x >= 0 && *x < 16 && *z >= 0 && *z < 16 {
-            // Section = y - minY, minY = -64
+        // Hanya blok dalam chunk ini
+        if *x >= wx0 && *x < wx0 + 16 && *z >= wz0 && *z < wz0 + 16 {
             let sec = (*y as i32 + 64) as usize;
             if sec < SECTIONS as usize {
-                // cell_index expects y relative to section start
                 let rel_y = *y as i32 - (sec as i32 * 16 - 64);
                 if rel_y >= 0 && rel_y < 16 {
-                    let cell = cell_index(*x, rel_y, *z);
+                    let cell = cell_index(*x - wx0, rel_y, *z - wz0);
                     saved_by_section[sec].push((cell, *id));
                 }
             }
@@ -6772,15 +6771,15 @@ fn world_chunk_payload(protocol: u32) -> Vec<u8> {
     for sec in 0..SECTIONS {
         b.push(9); // versi subchunk
         let saved = &saved_by_section[sec as usize];
-        if sec == 7 {
-            // lantai batu: uniform storage, lalu terapkan blok tersimpan
-            b.push(1); // dua layer (blok+fluid)
-            b.push(sec);
+        let sec_y = sec as i32 * 16 - 64; // Y absolute untuk section ini
+
+        if sec_y <= 0 && sec_y + 15 >= -64 {
+            // Section di bawah atau di permukaan: batu default
             if saved.is_empty() {
+                b.push(1); b.push(sec);
                 write_uniform_storage(&mut b, stone_id);
                 write_uniform_storage(&mut b, air_id); // fluid
             } else {
-                // Paletted storage dengan batu sebagai default + blok tersimpan
                 let mut palette: Vec<u32> = vec![stone_id];
                 let mut pal_cells: Vec<(usize, u8)> = Vec::new();
                 for (cell, id) in saved {
@@ -6794,44 +6793,17 @@ fn world_chunk_payload(protocol: u32) -> Vec<u8> {
                         pal_cells.push((*cell, pi));
                     }
                 }
+                b.push(1); b.push(sec);
                 write_palette_storage_full(&mut b, &palette, &pal_cells, 0);
-                // fluid: semua air
                 write_uniform_storage(&mut b, air_id);
             }
-        } else if sec == 8 {
-            // udara + pohon: paletted storage
-            b.push(1);
-            b.push(sec);
-            let mut palette: Vec<u32> = vec![air_id, log_id, leaf_id];
-            let mut pal_cells: Vec<(usize, u8)> = Vec::new();
-            // Pohon ok
-            let cells = oak_tree_cells();
-            for (ci, id) in &cells {
-                let pi = if *id == log_id { 1u8 } else { 2u8 };
-                pal_cells.push((*ci, pi));
-            }
-            // Blok tersimpan (override pohon/udara)
-            for (cell, id) in saved {
-                if *id != air_id {
-                    let pi = if palette.contains(id) {
-                        palette.iter().position(|v| *v == *id).unwrap() as u8
-                    } else {
-                        palette.push(*id);
-                        (palette.len() - 1) as u8
-                    };
-                    pal_cells.push((*cell, pi));
-                }
-            }
-            write_palette_storage_full(&mut b, &palette, &pal_cells, 0);
-        } else {
-            // udara kosong: uniform, kecuali ada blok tersimpan
+        } else if sec_y > 0 {
+            // Section di atas permukaan: udara default
             if saved.is_empty() {
-                b.push(1);
-                b.push(sec);
+                b.push(1); b.push(sec);
                 write_uniform_storage(&mut b, air_id);
-                write_uniform_storage(&mut b, air_id); // fluid
+                write_uniform_storage(&mut b, air_id);
             } else {
-                // Paletted storage dengan air default + blok tersimpan
                 let mut palette: Vec<u32> = vec![air_id];
                 let mut pal_cells: Vec<(usize, u8)> = Vec::new();
                 for (cell, id) in saved {
@@ -6845,11 +6817,15 @@ fn world_chunk_payload(protocol: u32) -> Vec<u8> {
                         pal_cells.push((*cell, pi));
                     }
                 }
-                b.push(1);
-                b.push(sec);
+                b.push(1); b.push(sec);
                 write_palette_storage_full(&mut b, &palette, &pal_cells, 0);
-                write_uniform_storage(&mut b, air_id); // fluid
+                write_uniform_storage(&mut b, air_id);
             }
+        } else {
+            // Section di bawah -64: air (void)
+            b.push(1); b.push(sec);
+            write_uniform_storage(&mut b, air_id);
+            write_uniform_storage(&mut b, air_id);
         }
     }
     for _ in 0..SECTIONS {
@@ -7115,8 +7091,8 @@ fn enter_world(
     nbt_root(&mut jg, &tag_comp(vec![])); // jigsaw structure NBT kosong
     send_game_packet(peer, sock, src, PK_JIGSAW, &jg)?;
 
-    // ---- chunk dunia: lantai batu + pohon ok ----
-    let chunk_payload = world_chunk_payload(peer.step.protocol);
+    // ---- chunk dunia: lantai batu (chunk 0,0) ----
+    let chunk_payload = world_chunk_payload(peer.step.protocol, 0, 0);
     let mut lc = vec![];
     put_vz(&mut lc, 0); // chunk X
     put_vz(&mut lc, 0); // chunk Z
