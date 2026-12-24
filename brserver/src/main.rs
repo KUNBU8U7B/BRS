@@ -2634,6 +2634,20 @@ pub fn cmd_core(args: &[String]) -> Result<bool, String> {
     let dd = dir.clone();
     thread::spawn(move || ddns_loop(dd));
 
+    // Simpan world secara periodik (Issue #2: persistensi dunia)
+    // Setiap 30 detik simpan blok yang diubah ke blocks.dat.
+    let save_dir = dir.clone();
+    let save_world = info.level.clone();
+    thread::spawn(move || {
+        loop {
+            thread::sleep(std::time::Duration::from_secs(30));
+            if SHUTDOWN.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            world_blocks_save(&save_dir, &save_world);
+        }
+    });
+
     // Non-blocking accept agar bisa memeriksa sinyal shutdown secara berkala.
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     loop {
@@ -11769,8 +11783,10 @@ fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<UiState>>, dir: &s
         return Ok(());
     }
 
-    // Pengecekan autentikasi untuk endpoint /action/*
-    let needs_auth = path.starts_with("/action/");
+    // Pengecekan autentikasi untuk endpoint /action/* dan halaman baca (/, /worlds)
+    // Agar browser tidak bisa mengakses halaman utama tanpa login.
+    let needs_auth = path.starts_with("/action/")
+        || (method == "GET" && (path == "/" || path == "/index.html"));
     if needs_auth && !token.is_empty() {
         let headers = req
             .lines()

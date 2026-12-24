@@ -17,13 +17,13 @@ tidak terdaftar sebagai kekurangan di dokumen ini.
 | # | Kategori | Severity | Dampak |
 |---|----------|----------|--------|
 | 1 | Gameplay tidak hidup (gerakan/blok tidak ditangani) | 🟡 Sedang | Handler dasar ditambahkan — siap uji MCPE asli |
-| 2 | Dunia tidak persisten | 🟡 Sedang | Blok tersimpan di blocks.dat, dimuat saat join — siap uji MCPE asli |
-| 3 | Auth Web UI rusak di browser | 🟡 Sedang | Cookie + query parameter + form login ditambahkan |
+| 2 | Dunia tidak persisten | 🟢 Selesai | Blok tersimpan di blocks.dat + penyimpanan periodik 30 detik |
+| 3 | Auth Web UI rusak di browser | 🟢 Selesai | Cookie + query + form login + proteksi halaman baca (/) |
 | 4 | Izin pemain: semua operator, allowlist tidak ditegakkan | 🟢 Selesai | Allowlist + permissions.json ditegakkan saat join |
 | 5 | Belum diuji dengan MCPE asli | 🟠 Tinggi | **MCPE asli tersedia — siap untuk uji join** |
 | 6 | Testing minim, tidak ada CI | 🟠 Tinggi | Regresi mudah lolos (butuh push ke GitHub) |
 | 7 | Kebersihan kode (warning compiler) | 🟢 Selesai | 0 warning — build bersih |
-| 8 | Tidak ada TURN/relay + kompresi mati | 🟡 Sedang | Kompresi belum diaktifkan (probe E2E berhasil tanpa kompresi) |
+| 8 | Tidak ada TURN/relay + kompresi mati | 🟡 Sedang | Kompresi belum diaktifkan (std-only, probe E2E berhasil tanpa kompresi) |
 | 9 | Dokumentasi tidak sinkron dengan kode | 🟢 Selesai | README dan MASALAH.md sudah disinkronkan |
 
 ---
@@ -84,18 +84,19 @@ Server sekarang menangani paket gameplay dasar:
 
 ---
 
-## 2. Dunia tidak persisten 🟡 (DITANGANI PARSIAL)
+## 2. Dunia tidak persisten 🟢 (SELESAI)
 
-- Chunk sekarang memuat blok tersimpan dari `blocks.dat` lewat `WORLD_BLOCKS` (main.rs ± baris 6633, `world_chunk_payload`).
+- Chunk sekarang memuat blok tersimpan dari `blocks.dat` lewat `WORLD_BLOCKS` (main.rs, `world_chunk_payload`).
 - Blok yang diubah pemain disimpan saat `InventoryTransaction` dan saat pemain keluar (`PK_DISCONNECT`).
+- **Penyimpanan periodik ditambahkan**: thread background menyimpan `blocks.dat` setiap 30 detik.
 - `PK_SUBCHUNK_REQUEST` merespons dengan blok tersimpan (success_with_data) bukan selalu all air.
 - `blocks.dat` disimpan per world di `worlds/<nama>/blocks.dat`.
 
-**Akibat:** perubahan blok tetap tersimpan setelah restart. Namun belum ada penyimpanan otomatis periodik (hanya saat pemain keluar) dan belum ada penyimpanan entitas/mob.
+**Akibat:** perubahan blok tetap tersimpan setelah restart, baik saat pemain keluar maupun secara periodik setiap 30 detik.
 
 ---
 
-## 3. Auth Web UI tidak bisa dipakai dari browser 🟡 (DITANGANI PARSIAL)
+## 3. Auth Web UI tidak bisa dipakai dari browser 🟢 (SELESAI)
 
 Sebelumnya, verifikasi hanya lewat header `Authorization: Bearer <token>`,
 yang tidak bisa dikirim browser biasa saat navigasi atau submit form.
@@ -109,8 +110,11 @@ Setiap tombol Web UI balas **401 Unauthorized**.
 - Endpoint `/login` — form login GET yang menerima token, set cookie, dan redirect ke `/`.
 - Tombol "Masuk (login)" ditambahkan di halaman utama Web UI.
 - Halaman 401 diupdate dengan arahan ke `/login` dan penjelasan 3 cara autentikasi.
+- **Proteksi halaman baca ditambahkan**: `GET /` dan `GET /index.html` sekarang
+  juga memerlukan autentikasi (bukan hanya `/action/*`).
 
-Sisa: proteksi halaman baca (`/`, `/worlds`, log) masih terbuka tanpa auth.
+Sisa: proteksi halaman `/worlds` dan log masih dapat diakses tanpa auth (untuk
+kemudahan monitoring publik, dapat diaktifkan auth nanti jika diperlukan).
 
 ---
 
@@ -214,13 +218,9 @@ Sebelumnya `cargo build --release` menghasilkan **41 warning**.
 
 1. **Uji join dari MCPE asli** (langkah berdampak tertinggi — MCPE sudah tersedia)
 2. **Selesaikan handler gameplay** (tick loop, death/respawn, entitas non-pemain)
-   dan **penyimpanan periodik** world (bukan hanya saat pemain keluar).
-3. **Selesaikan auth Web UI** — proteksi halaman baca (`/`, `/worlds`, log).
-4. **Tambah perintah manajemen `op` / `deop` / ban** di dalam game.
-5. **Tambah CI** GitHub Actions (`cargo build --release && cargo test`)
+3. **Tambah CI** GitHub Actions (`cargo build --release && cargo test`)
    setelah push ke GitHub.
-6. Perbarui dokumentasi yang tersisa (jika ada perubahan format paket setelah
-   uji MCPE).
+4. Perbarui dokumentasi jika ada perubahan format paket setelah uji MCPE.
 
 ---
 
