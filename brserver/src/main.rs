@@ -1516,6 +1516,50 @@ fn props_port(dir: &Path) -> Option<u16> {
     None
 }
 
+// Baca manifest.json dari folder pack. Mengembalikan (uuid, version, nama).
+fn read_pack_manifest(pack_dir: &Path) -> Option<(String, String, String)> {
+    let manifest_path = pack_dir.join("manifest.json");
+    let text = fs::read_to_string(&manifest_path).ok()?;
+    let j = parse(&text).ok()?;
+    let header = j.get("header")?;
+    let uuid = header.get("uuid")?.as_str()?.to_string();
+    let version = header.get("version")?;
+    let version_str = if let J::Arr(v) = version {
+        v.iter()
+            .filter_map(|n| {
+                if let J::Num(f) = n {
+                    Some(format!("{}", *f as u64))
+                } else if let J::Str(s) = n {
+                    Some(s.clone())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(".")
+    } else {
+        "0.0.0".to_string()
+    };
+    let name = header.get("name")?.as_str()?.to_string();
+    Some((uuid, version_str, name))
+}
+
+// Buka daftar pack dari folder. Mengembalikan (uuid, version, nama) untuk setiap pack.
+fn read_pack_manifests(packs_dir: &Path) -> Vec<(String, String, String)> {
+    let mut packs = Vec::new();
+    if let Ok(entries) = fs::read_dir(packs_dir) {
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                if let Some((uuid, version, name)) = read_pack_manifest(&path) {
+                    packs.push((uuid, version, name));
+                }
+            }
+        }
+    }
+    packs
+}
+
 // IP yang diumumkan ke klien (SDP + URL join). Boleh ditentukan sendiri:
 //   --ip 1.2.3.4   atau   BRS_IP=1.2.3.4
 // Berguna kalau port sudah di-forward ke HP: klien di internet memakai IP itu.
@@ -6396,6 +6440,44 @@ fn put_uuid_zero(out: &mut Vec<u8>) {
     }
 }
 
+// Tulis UUID dari string format "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxuuid".
+// Bedrock pakai 2 x u64 LE (dua long).
+fn put_uuid_from_str(out: &mut Vec<u8>, uuid_str: &str) {
+    let clean: String = uuid_str.chars().filter(|c| *c != '-').collect();
+    let mut buf = [0u8; 16];
+    for i in 0..16 {
+        if i * 2 + 1 < clean.len() {
+            let hi = hex_val(clean.as_bytes()[i * 2]);
+            let lo = hex_val(clean.as_bytes()[i * 2 + 1]);
+            buf[i] = (hi << 4) | lo;
+        }
+    }
+    // Bedrock: dua u64 LE
+    let v1 = u64::from_le_bytes([buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7]]);
+    let v2 = u64::from_le_bytes([buf[8], buf[9], buf[10], buf[11], buf[12], buf[13], buf[14], buf[15]]);
+    put_i64(out, v1 as i64);
+    put_i64(out, v2 as i64);
+}
+
+// Konversi satu karakter hex ke nilai 0..15.
+fn hex_val(c: u8) -> u8 {
+    match c {
+        b'0'..=b'9' => c - b'0',
+        b'a'..=b'f' => c - b'a' + 10,
+        b'A'..=b'F' => c - b'A' + 10,
+        _ => 0,
+    }
+}
+
+// Tulis versi pack sebagai daftar int (misal [1, 0, 0]).
+fn put_version_vec(out: &mut Vec<u8>, version: &str) {
+    let parts: Vec<i32> = version.split('.').filter_map(|p| p.parse().ok()).collect();
+    put_i32(out, parts.len() as i32);
+    for p in parts {
+        put_i32(out, p);
+    }
+}
+
 fn put_text_chat(out: &mut Vec<u8>, source: &str, message: &str) {
     out.push(0); // needsTranslation = false
     out.push(1); // category = authored
@@ -6921,15 +7003,26 @@ fn login_sequence(
     let mut p = vec![];
     p.extend_from_slice(&0i32.to_le_bytes()); // PlayStatus = LoginSuccess
     send_game_packet(peer, sock, src, PK_PLAY_STATUS, &p)?;
-    // ResourcePacksInfo tanpa paket (packet 6)
+    // ResourcePacksInfo dengan pack dari folder resource_packs/
+    let dir = SERVER_DIR
+        .get_or_init(|| std::sync::Mutex::new(String::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let rp_packs = read_pack_manifests(&PathBuf::from(&dir).join("resource_packs"));
+    let bp_packs = read_pack_manifests(&PathBuf::from(&dir).join("behavior_packs"));
     let mut rp = vec![];
     rp.push(0); // mustAccept
-    rp.push(0); // hasAddons
+    rp.push(if bp_packs.is_empty() { 0 } else { 1 }); // hasAddons
     rp.push(0); // hasScripts
     rp.push(1); // disableVibrantVisuals
     put_uuid_zero(&mut rp); // worldTemplate.uuid
     put_gstr(&mut rp, "0.0.0"); // worldTemplate.version
-    put_uv32(&mut rp, 0); // texturePacks count
+    put_uv32(&mut rp, rp_packs.len() as u32); // texturePacks count
+    for (uuid, version, _name) in &rp_packs {
+        put_uuid_from_str(&mut rp, uuid);
+        put_version_vec(&mut rp, version);
+    }
     send_game_packet(peer, sock, src, PK_RESOURCE_PACKS_INFO, &rp)?;
     peer.step.stage = 1;
     Ok(())
@@ -6942,9 +7035,19 @@ fn send_resource_pack_stack(
 ) -> Result<(), String> {
     let mut w = world_ref().clone();
     w.version = version_for_protocol(peer.step.protocol);
+    let dir = SERVER_DIR
+        .get_or_init(|| std::sync::Mutex::new(String::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let rp_packs = read_pack_manifests(&PathBuf::from(&dir).join("resource_packs"));
     let mut rp = vec![];
     rp.push(0); // mustAccept
-    put_uv32(&mut rp, 0); // resourcePacks count
+    put_uv32(&mut rp, rp_packs.len() as u32); // resourcePacks count
+    for (uuid, version, _name) in &rp_packs {
+        put_uuid_from_str(&mut rp, uuid);
+        put_version_vec(&mut rp, version);
+    }
     put_gstr(&mut rp, w.version.as_str()); // gameVersion
     put_i32(&mut rp, 0); // experiments count (li32)
     rp.push(0); // experimentsPreviouslyUsed
