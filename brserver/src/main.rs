@@ -1818,12 +1818,13 @@ fn cmd_worlds(args: &[String]) -> Result<bool, String> {
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
-        // Tanpa argumen: TUI kalau ada terminal, kalau tidak jalankan server.
+        // Tanpa argumen: Core server + TUI sekaligus (sama seperti ~/.brs).
+        // Bila terminal non-interaktif, jalankan core saja.
         use std::io::IsTerminal as _IsTerminal;
         let interactive = _IsTerminal::is_terminal(&std::io::stdout())
             || _IsTerminal::is_terminal(&std::io::stdin());
         if interactive {
-            return match cmd_tui(&[]) {
+            return match cmd_all(&[]) {
                 Ok(_) => {}
                 Err(e) => {
                     eprintln!("error: {}", e);
