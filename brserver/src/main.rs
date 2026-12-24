@@ -2666,6 +2666,7 @@ pub fn cmd_core(args: &[String]) -> Result<bool, String> {
 
     // Non-blocking accept agar bisa memeriksa sinyal shutdown secara berkala.
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let mut tick_counter: u64 = 0;
     loop {
         if SHUTDOWN.load(std::sync::atomic::Ordering::SeqCst) {
             println!("[core] sinyal shutdown diterima, berhenti...");
@@ -2690,7 +2691,13 @@ pub fn cmd_core(args: &[String]) -> Result<bool, String> {
                 });
             }
             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                thread::sleep(std::time::Duration::from_millis(100));
+                thread::sleep(std::time::Duration::from_millis(50));
+                tick_counter += 1;
+                // Game tick: setiap 20 iterasi (~1 detik) update waktu permainan
+                if tick_counter % 20 == 0 {
+                    let time_of_day = (tick_counter / 20) % 24000; // Minecraft ticks per day
+                    let _ = chat_push(format!("[tick] Waktu permainan: {}", time_of_day));
+                }
             }
             Err(e) => {
                 eprintln!("[core] accept: {}", e);
