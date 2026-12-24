@@ -2570,8 +2570,9 @@ pub fn cmd_core(args: &[String]) -> Result<bool, String> {
     );
     println!("[core] fingerprint server: {}", op.fp);
 
-    // sesi saat ini (dari POST /v1/join terakhir) + peer DTLS
-    let state: Arc<Mutex<Option<Session>>> = Arc::new(Mutex::new(None));
+    // sesi per network_id (dari POST /v1/join/{id}) + peer DTLS
+    use std::collections::HashMap;
+    let state: Arc<Mutex<HashMap<String, Session>>> = Arc::new(Mutex::new(HashMap::new()));
     let peers: Arc<Mutex<PeerMap>> = Arc::new(Mutex::new(std::collections::HashMap::new()));
     let ip_arc = Arc::new(ip.clone());
 
@@ -2706,7 +2707,7 @@ fn handle_join(
     op: &OpKeyRef,
     ip: &str,
     udp_port: u16,
-    sessions: &Arc<Mutex<Option<Session>>>,
+    sessions: &Arc<Mutex<HashMap<String, Session>>>,
 ) -> Result<(), String> {
     use std::io::Write;
     let req = read_http_req(stream)?;
@@ -2737,7 +2738,10 @@ fn handle_join(
             .write_all(&http_response("200 OK", "application/sdp", answer.as_bytes()))
             .map_err(|e| e.to_string())?;
         println!("[core] jawaban SDP terkirim ({} byte)", answer.len());
-        *sessions.lock().map_err(|e| e.to_string())? = Some(Session {
+        sessions
+            .lock()
+            .map_err(|e| e.to_string())?
+            .insert(nid.to_string(), Session {
             ip: ip.to_string(),
             port: udp_port,
             ufrag: ufrag.clone(),
@@ -5249,7 +5253,7 @@ fn udp_packet(
     sock: &std::net::UdpSocket,
     data: &[u8],
     src: std::net::SocketAddr,
-    sess: &Arc<Mutex<Option<Session>>>,
+    sess: &Arc<Mutex<HashMap<String, Session>>>,
     op: &OpKeyRef,
     peer: &Arc<Mutex<PeerMap>>,
 ) -> Result<(), String> {
@@ -5263,10 +5267,10 @@ fn udp_packet(
             if is_req {
                 let pwd = {
                     let g = sess.lock().map_err(|e| e.to_string())?;
-                    match g.as_ref() {
-                        Some(s) => s.offer.local_pwd.clone(),
-                        None => "empty-password-empty".to_string(),
-                    }
+                    // Coba semua session untuk mencocokkan local_pwd (STUN auth)
+                    g.values()
+                        .find_map(|s| if s.offer.local_pwd.is_empty() { None } else { Some(s.offer.local_pwd.clone()) })
+                        .unwrap_or_else(|| "empty-password-empty".to_string())
                 };
                 let ip4 = match src {
                     std::net::SocketAddr::V4(a) => a.ip().octets(),
