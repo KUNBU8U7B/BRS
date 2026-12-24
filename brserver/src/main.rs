@@ -1,5 +1,3 @@
-#![allow(dead_code, unused_variables, unreachable_patterns, unreachable_code)]
-
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
@@ -738,7 +736,7 @@ fn cmd_ip(args: &[String]) -> Result<bool, String> {
 // `brs all [DIR]` — satu perintah: buka Web UI (latar) + TUI (depan).
 // Di TUI: start/stop server, buat world, harden, export, backup, dll.
 // Web UI tetap bisa diakses browser di <IP-LAN>:port sambil TUI jalan.
-fn cmd_all(args: &[String]) -> Result<bool, String> {
+fn cmd_all(_args: &[String]) -> Result<bool, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = dir_arg(&[], None);
     let ip = find_lan_ip();
@@ -2392,13 +2390,18 @@ pub fn load_info(dir: &Path, port: u16, udp_port: u16) -> CoreInfo {
         "spectator" => 3,
         _ => 0,
     };
+    // Protokol default 2259 (MCPE 1.26.70/71.1). Bisa diubah via server.properties: server-protocol=2225
+    let protocol: u32 = prop_line(&props, "server-protocol", "2259")
+        .parse::<u32>()
+        .unwrap_or(2259);
+    let version = if protocol >= 2259 { "1.26.70" } else { "1.26.60" }.to_string();
     CoreInfo {
         motd: prop_line(&props, "motd", "Server brs"),
         max_players: prop_line(&props, "max-players", "10").parse().unwrap_or(10),
         level: prop_line(&props, "level-name", "Bedrock level"),
         gamemode: gm,
-        version: "1.26.66".to_string(),
-        protocol: 2225,
+        version,
+        protocol,
         port,
         udp_port,
     }
@@ -2507,6 +2510,7 @@ pub struct OfferInfo {
 }
 
 // server signaling: TCP port. Menerima GET /v1/join dan POST /v1/join/{id}.
+#[allow(unreachable_code)]
 pub fn cmd_core(args: &[String]) -> Result<bool, String> {
     let dir = dir_arg(args, None);
     let dir_path = PathBuf::from(&dir);
@@ -6410,7 +6414,7 @@ fn put_skin_empty(out: &mut Vec<u8>) {
     put_gstr(out, ""); // profileHash
 }
 
-fn put_player_add(out: &mut Vec<u8>, name: &str, uuid: &str, xuid: &str, eid: u64) {
+fn put_player_add(out: &mut Vec<u8>, name: &str, _uuid: &str, xuid: &str, eid: u64) {
     put_uv32(out, 1); // type = add
     put_u8(out, 0); // legacyType = add
     put_uuid_zero(out); // UUID (tidak dipakai, cascade identitas aman)
@@ -6431,7 +6435,7 @@ fn put_player_add(out: &mut Vec<u8>, name: &str, uuid: &str, xuid: &str, eid: u6
 fn put_player_add_full(
     out: &mut Vec<u8>,
     name: &str,
-    uuid: &str,
+    _uuid: &str,
     xuid: &str,
     eid: u64,
     x: f32,
@@ -6733,7 +6737,6 @@ fn world_chunk_payload(protocol: u32) -> Vec<u8> {
             // Section = y - minY, minY = -64
             let sec = (*y as i32 + 64) as usize;
             if sec < SECTIONS as usize {
-                let cell = cell_index(*x, *y - (sec as i32 * 16 - 64), *z);
                 // cell_index expects y relative to section start
                 let rel_y = *y as i32 - (sec as i32 * 16 - 64);
                 if rel_y >= 0 && rel_y < 16 {
@@ -6958,7 +6961,7 @@ fn enter_world(
     peer: &mut DtlsPeer,
     sock: &std::net::UdpSocket,
     src: std::net::SocketAddr,
-    name: &str,
+    _name: &str,
     peers: &Arc<Mutex<PeerMap>>,
 ) -> Result<(), String> {
     let mut w = world_ref().clone();
@@ -8717,7 +8720,7 @@ fn tui_stop_server(state: &Arc<Mutex<TuiState>>) {
 }
 
 fn tui_send_console(command: &str, state: &Arc<Mutex<TuiState>>) {
-    let logs = {
+    let _logs = {
         let st = lock(state);
         Arc::clone(&st.logs)
     };
@@ -8878,7 +8881,7 @@ fn tui_start_web(state: &Arc<Mutex<TuiState>>) {
         st.web_message = "web UI already running".to_string();
         return;
     }
-    let web_ip = lan_address();
+    let _web_ip = lan_address();
 
     let exe = match std::env::current_exe() {
         Ok(e) => e,
@@ -9435,7 +9438,7 @@ fn box2_h(title: &str, lines: &[String], width: usize, max_rows: usize) -> Strin
         if hidden > 1 {
             out.push('\n');
             let inner = width.saturating_sub(4);
-            let pad = width.saturating_sub(2 + inner);
+            let _pad = width.saturating_sub(2 + inner);
             out.push_str(&format!(
                 "{} {}{} {}",
                 cyan("│"),
@@ -9454,7 +9457,7 @@ fn render(state: &Arc<Mutex<TuiState>>, selected: usize) {
         core,
         status,
         pid,
-        rss,
+        _rss,
         message,
         web_running,
         web_url,
@@ -9463,9 +9466,9 @@ fn render(state: &Arc<Mutex<TuiState>>, selected: usize) {
         port,
         logs,
         log_scroll,
-        players,
+        _players,
         started_at,
-        follow,
+        _follow,
         help_open,
     ) = {
         let st = lock(state);
@@ -10468,7 +10471,7 @@ pub fn cmd_tui(args: &[String]) -> Result<bool, String> {
                     numbuf.clear();
                     tui_server_config(&state);
                 }
-            "a" | "c" => {
+            "a" => {
                 numbuf.clear();
                 if pick(&state, "11", &raw) {
                     break;
@@ -11286,7 +11289,7 @@ fn render_page(state: &Arc<Mutex<UiState>>) -> String {
         if !path.exists() {
             String::new()
         } else {
-            let e = html_escape(&world_view);
+            let _e = html_escape(&world_view);
             let u = url_encode(&world_view);
             let info = html_escape(&world_info_line(&path));
             let st = html_escape(&world_state(&path));
@@ -11577,18 +11580,36 @@ fn route(method: &str, path: &str, state: &Arc<Mutex<UiState>>) -> Result<(Strin
             let level_name = query_value(path, "level_name").unwrap_or_default();
             let server_port = query_value(path, "server_port").unwrap_or_default();
 
-            let new_props = format!(
-                "server-port={}
-gamemode={}
-max-players={}
-view-distance={}
-level-name={}
-motd={}
-force-gamemode=false
-online-mode=false
-",
-                server_port, gamemode, max_players, view_distance, level_name, motd
-            );
+            // Baca properti yang ada dan update per-key (jangan timpa seluruh file)
+            let mut props: Vec<String> = fs::read_to_string(&props_path)
+                .unwrap_or_default()
+                .lines()
+                .map(|l| l.to_string())
+                .collect();
+            let updates: Vec<(&str, &str)> = [
+                ("server-port", server_port.as_str()),
+                ("gamemode", gamemode.as_str()),
+                ("max-players", max_players.as_str()),
+                ("view-distance", view_distance.as_str()),
+                ("level-name", level_name.as_str()),
+                ("motd", motd.as_str()),
+                ("force-gamemode", "false"),
+                ("online-mode", "false"),
+            ].to_vec();
+            for (key, val) in &updates {
+                let found = props.iter_mut().any(|l| {
+                    if let Some(v) = l.strip_prefix(&format!("{}=", key)) {
+                        *l = format!("{}={}", key, val);
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if !found {
+                    props.push(format!("{}={}", key, val));
+                }
+            }
+            let new_props = props.join("\n") + "\n";
             match write_file(&props_path, new_props.as_bytes()) {
                 Ok(()) => {
                     let mut st = ui_lock(state);
@@ -11892,6 +11913,7 @@ fn check_web_auth(headers: &[(String, String)], path: &str, expected: &str) -> b
     false
 }
 
+#[allow(unreachable_code)]
 pub fn cmd_ui(args: &[String]) -> Result<bool, String> {
     let dir = dir_arg(args, None);
     let dir_clone = dir.clone();
