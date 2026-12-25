@@ -5597,7 +5597,7 @@ fn raknet_handle_connection_request(
 // ========== Routing paket RakNet online ==========
 
 fn raknet_handle_online_packet(
-    sock: &std::net::UdpSocket,
+    _sock: &std::net::UdpSocket,
     data: &[u8],
     src: std::net::SocketAddr,
     sock_ref: &std::net::UdpSocket,
@@ -5747,7 +5747,7 @@ fn send_raknet_game_packet(
     src: std::net::SocketAddr,
     pid: u32,
     payload: &[u8],
-    peers: &std::sync::Arc<std::sync::Mutex<PeerMap>>,
+    _peers: &std::sync::Arc<std::sync::Mutex<PeerMap>>,
 ) -> Result<(), String> {
     // Bangun paket Bedrock: varuint id + payload
     let mut inner = Vec::new();
@@ -12190,7 +12190,7 @@ fn route(method: &str, path: &str, state: &Arc<Mutex<UiState>>) -> Result<(Strin
             ].to_vec();
             for (key, val) in &updates {
                 let found = props.iter_mut().any(|l| {
-                    if let Some(v) = l.strip_prefix(&format!("{}=", key)) {
+                    if let Some(_v) = l.strip_prefix(&format!("{}=", key)) {
                         *l = format!("{}={}", key, val);
                         true
                     } else {
