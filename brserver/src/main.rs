@@ -2662,7 +2662,7 @@ pub fn cmd_core(args: &[String]) -> Result<bool, String> {
                         }
                         let data = buf[..n].to_vec();
                         eprintln!("[core] UDP terima {} byte dari {}", n, src);
-                        if let Err(e) = udp_packet(&us, &data, src, &sess, &opk, &peer) {
+                        if let Err(e) = udp_packet_raknet_or_dtls(&us, &data, src, &sess, &opk, &peer) {
                             eprintln!("[core] UDP: {}", e);
                         }
                         broadcast_chat(&us, &peer);
@@ -5303,6 +5303,485 @@ impl DtlsPeer {
 
 fn u24(a: u8, b: u8, c: u8) -> u32 {
     ((a as u32) << 16) | ((b as u32) << 8) | c as u32
+}
+
+// ===================== RAKNET (Minecraft Bedrock) =====================
+// Implementasi dari nol, std-only, tanpa dependensi pihak ketiga.
+// RakNet adalah protokol jaringan asli MCPE Bedrock.
+// Referensi: https://wiki.vg/RakNet_Protocol
+
+const RAKNET_MAGIC: [u8; 16] = [
+    0x00, 0xFF, 0xFF, 0x00, 0xFE, 0xFE, 0xFE, 0xFE,
+    0xFD, 0xFD, 0xFD, 0xFD, 0x12, 0x34, 0x56, 0x78,
+];
+
+const RAKNET_OFFLINE_PING_ID: u8 = 0x01;
+const RAKNET_OFFLINE_PONG_ID: u8 = 0x1C;
+const RAKNET_OPEN_CONNECTION_REQUEST_1: u8 = 0x05;
+const RAKNET_OPEN_CONNECTION_RESPONSE_1: u8 = 0x06;
+const RAKNET_OPEN_CONNECTION_REQUEST_2: u8 = 0x07;
+const RAKNET_OPEN_CONNECTION_RESPONSE_2: u8 = 0x08;
+const RAKNET_CONNECTION_REQUEST: u8 = 0x09;
+const RAKNET_CONNECTION_ACCEPTED: u8 = 0x0F;
+const RAKNET_DATAGRAM_RELIABLE: u8 = 0x80;
+const RAKNET_DATAGRAM_RELIABLE_ORDERED: u8 = 0x81;
+const RAKNET_DATAGRAM_RELIABLE_SEQUENCED: u8 = 0x82;
+const RAKNET_DATAGRAM_UNRELIABLE: u8 = 0x84;
+const RAKNET_DATAGRAM_UNRELIABLE_SEQUENCED: u8 = 0x85;
+const RAKNET_DATAGRAM_RELIABLE_ACK: u8 = 0xC0;
+
+// Tanda paket Bedrock dimulai setelah header RakNet (paket game dalam payload RakNet).
+const BEDROCK_PACKET_OFFSET: usize = 17; // magic(16) + pid(1)
+
+// ========== Variabel utilitas biner (tanpa crate luar) ==========
+
+fn rn_write_be_u16(out: &mut Vec<u8>, v: u16) {
+    out.extend_from_slice(&v.to_be_bytes());
+}
+fn rn_write_be_u32(out: &mut Vec<u8>, v: u32) {
+    out.extend_from_slice(&v.to_be_bytes());
+}
+fn rn_write_be_u64(out: &mut Vec<u8>, v: u64) {
+    out.extend_from_slice(&v.to_be_bytes());
+}
+fn rn_read_be_u16(b: &[u8], o: usize) -> u16 {
+    u16::from_be_bytes([b[o], b[o + 1]])
+}
+fn rn_read_be_u32(b: &[u8], o: usize) -> u32 {
+    u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+}
+fn rn_read_be_u64(b: &[u8], o: usize) -> u64 {
+    let mut a = [0u8; 8];
+    a.copy_from_slice(&b[o..o + 8]);
+    u64::from_be_bytes(a)
+}
+
+// Write a magic + ping id (offline header).
+fn rn_write_offline_header(out: &mut Vec<u8>, pid: u8, ping_id: u64) {
+    out.extend_from_slice(&RAKNET_MAGIC);
+    out.push(pid);
+    rn_write_be_u64(out, ping_id);
+}
+
+// ========== State RakNet klien yang terhubung ==========
+
+#[derive(Clone, Debug)]
+struct RakNetClient {
+    addr: std::net::SocketAddr,
+    guid: u64,
+    system_address: u32, // IP sebagai u32 LE (digunakan handshake)
+    connected: bool,
+    last_activity: std::time::Instant,
+    send_sequence: u16,
+    recv_sequence: u16,
+    ack_bitfield: u64,
+}
+
+impl RakNetClient {
+    fn new(addr: std::net::SocketAddr) -> Self {
+        let guid = raknet_client_guid(addr);
+        let ip = match addr {
+            std::net::SocketAddr::V4(a) => u32::from_le_bytes(a.ip().octets()),
+            _ => 0,
+        };
+        Self {
+            addr,
+            guid,
+            system_address: ip,
+            connected: false,
+            last_activity: std::time::Instant::now(),
+            send_sequence: 0,
+            recv_sequence: 0,
+            ack_bitfield: 0,
+        }
+    }
+}
+
+// FNV-1a hash untuk GUID tanpa dependensi luar
+fn raknet_client_guid(addr: std::net::SocketAddr) -> u64 {
+    let s = addr.to_string();
+    let mut h: u64 = 14695981039346656037; // FNV offset
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(1099511628211); // FNV prime
+    }
+    h
+}
+
+fn raknet_server_guid() -> u64 {
+    raknet_client_guid(std::net::SocketAddr::V4(std::net::SocketAddrV4::new(
+        std::net::Ipv4Addr::new(0, 0, 0, 0),
+        0,
+    )))
+}
+
+static RAKNET_CLIENTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<std::net::SocketAddr, RakNetClient>>> =
+    std::sync::OnceLock::new();
+
+fn raknet_clients() -> std::sync::MutexGuard<'static, std::collections::HashMap<std::net::SocketAddr, RakNetClient>> {
+    RAKNET_CLIENTS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+// ========== Offline ping/pong (server discovery) ==========
+
+fn raknet_handle_offline_ping(
+    sock: &std::net::UdpSocket,
+    data: &[u8],
+    src: std::net::SocketAddr,
+) -> Result<(), String> {
+    if data.len() < 17 {
+        return Err("offline ping terlalu pendek".to_string());
+    }
+    // Verifikasi magic
+    if &data[0..16] != &RAKNET_MAGIC {
+        return Err("magic RakNet tidak cocok".to_string());
+    }
+    let pid = data[16];
+    if pid != RAKNET_OFFLINE_PING_ID {
+        return Ok(());
+    }
+    let ping_id = if data.len() >= 25 {
+        rn_read_be_u64(data, 17)
+    } else {
+        0
+    };
+    // Bangun pong: magic + pong_id + ping_id + server_timestamp + guid + data
+    let mut out = Vec::new();
+    rn_write_offline_header(&mut out, RAKNET_OFFLINE_PONG_ID, ping_id);
+    rn_write_be_u64(&mut out, std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0));
+    // GUID (kita pakai 0 untuk sementara, bisa diisi sistem address)
+    rn_write_be_u64(&mut out, 0);
+    // Server GUID (bagi MCPE, ini adalah server identifier acak)
+    let server_guid: u64 = raknet_server_guid();
+    rn_write_be_u64(&mut out, server_guid);
+    // Data kosong (MCPE akan isi sendiri)
+    out.push(0); // payload kosong
+
+    sock.send_to(&out, src).map_err(|e| e.to_string())?;
+    log_event(&format!("[raknet] UnconnectedPong ke {} ({} byte)", src, out.len()));
+    Ok(())
+}
+
+// ========== Connection handshake ==========
+
+fn raknet_handle_open_connection_request_1(
+    sock: &std::net::UdpSocket,
+    data: &[u8],
+    src: std::net::SocketAddr,
+) -> Result<(), String> {
+    if data.len() < 17 {
+        return Err("OCR1 terlalu pendek".to_string());
+    }
+    if &data[0..16] != &RAKNET_MAGIC {
+        return Err("magic tidak cocok OCR1".to_string());
+    }
+    let pid = data[16];
+    if pid != RAKNET_OPEN_CONNECTION_REQUEST_1 {
+        return Ok(());
+    }
+    // Offline ping id diambil dari data
+    let _ping_id = if data.len() >= 25 {
+        rn_read_be_u64(data, 17)
+    } else {
+        0
+    };
+    // Client GUID (offset 25 setelah magic+pid+ping_id)
+    let _client_guid = if data.len() >= 33 {
+        rn_read_be_u64(data, 25)
+    } else {
+        0
+    };
+
+    // Buat respons OpenConnectionReply1 (0x06)
+    let mut out = Vec::new();
+    out.extend_from_slice(&RAKNET_MAGIC);
+    out.push(RAKNET_OPEN_CONNECTION_RESPONSE_1);
+    rn_write_be_u64(&mut out, 0); // server guid placeholder
+    // Security: isi cookie sederhana (client harus mengembalikan di OCR2)
+    let cookie: u32 = 0xDEAD_BEEF;
+    rn_write_be_u32(&mut out, cookie);
+    // MTU size (1400 byte standar)
+    rn_write_be_u16(&mut out, 1400);
+
+    sock.send_to(&out, src).map_err(|e| e.to_string())?;
+    log_event(&format!("[raknet] OCR1→OCR1Resp ke {}", src));
+    Ok(())
+}
+
+fn raknet_handle_open_connection_request_2(
+    sock: &std::net::UdpSocket,
+    data: &[u8],
+    src: std::net::SocketAddr,
+) -> Result<(), String> {
+    if data.len() < 17 {
+        return Err("OCR2 terlalu pendek".to_string());
+    }
+    if &data[0..16] != &RAKNET_MAGIC {
+        return Err("magic tidak cocok OCR2".to_string());
+    }
+    let pid = data[16];
+    if pid != RAKNET_OPEN_CONNECTION_REQUEST_2 {
+        return Ok(());
+    }
+    // Simpan klien ke registry
+    let mut clients = raknet_clients();
+    let client = clients.entry(src).or_insert_with(|| RakNetClient::new(src));
+    client.connected = true;
+    client.last_activity = std::time::Instant::now();
+    drop(clients);
+
+    // Kirim OpenConnectionResponse2 (0x08)
+    let mut out = Vec::new();
+    out.extend_from_slice(&RAKNET_MAGIC);
+    out.push(RAKNET_OPEN_CONNECTION_RESPONSE_2);
+    rn_write_be_u64(&mut out, 0); // server guid
+    // Client address + port (system address)
+    rn_write_be_u32(&mut out, 0); // placeholder system address index
+    rn_write_be_u16(&mut out, src.port());
+    // MTU
+    rn_write_be_u16(&mut out, 1400);
+    // Encryption off
+    out.push(0);
+
+    sock.send_to(&out, src).map_err(|e| e.to_string())?;
+    log_event(&format!("[raknet] OCR2→OCR2Resp ke {} (terhubung)", src));
+    Ok(())
+}
+
+fn raknet_handle_connection_request(
+    sock: &std::net::UdpSocket,
+    data: &[u8],
+    src: std::net::SocketAddr,
+) -> Result<(), String> {
+    if data.len() < 17 {
+        return Err("ConnectionRequest terlalu pendek".to_string());
+    }
+    if &data[0..16] != &RAKNET_MAGIC {
+        return Err("magic tidak cocok CR".to_string());
+    }
+    let pid = data[16];
+    if pid != RAKNET_CONNECTION_REQUEST {
+        return Ok(());
+    }
+    // Kirim Connect (0x0F) - koneksi diterima
+    let mut out = Vec::new();
+    out.extend_from_slice(&RAKNET_MAGIC);
+    out.push(RAKNET_CONNECTION_ACCEPTED);
+    rn_write_be_u64(&mut out, 0); // server guid
+    // System address index + port
+    rn_write_be_u32(&mut out, 0);
+    rn_write_be_u16(&mut out, src.port());
+    // Outgoing bandwidth, incoming bandwidth (0 = unlimited)
+    rn_write_be_u32(&mut out, 0);
+    rn_write_be_u32(&mut out, 0);
+
+    sock.send_to(&out, src).map_err(|e| e.to_string())?;
+    // Tandai klien sebagai terhubung sepenuhnya
+    {
+        let mut clients = raknet_clients();
+        if let Some(c) = clients.get_mut(&src) {
+            c.connected = true;
+            c.last_activity = std::time::Instant::now();
+        }
+    }
+    log_event(&format!("[raknet] CR→Connect ke {} (sesi aktif)", src));
+    Ok(())
+}
+
+// ========== Routing paket RakNet online ==========
+
+fn raknet_handle_online_packet(
+    sock: &std::net::UdpSocket,
+    data: &[u8],
+    src: std::net::SocketAddr,
+    sock_ref: &std::net::UdpSocket,
+    peers: &std::sync::Arc<std::sync::Mutex<PeerMap>>,
+) -> Result<(), String> {
+    if data.len() < 17 {
+        return Err("online paket terlalu pendek".to_string());
+    }
+    if &data[0..16] != &RAKNET_MAGIC {
+        return Err("magic tidak cocok online".to_string());
+    }
+    let pid = data[16];
+    let payload = &data[17..];
+
+    // Perbarui aktivitas klien
+    {
+        let mut clients = raknet_clients();
+        if let Some(c) = clients.get_mut(&src) {
+            c.last_activity = std::time::Instant::now();
+        }
+    }
+
+    match pid {
+        RAKNET_DATAGRAM_RELIABLE | RAKNET_DATAGRAM_RELIABLE_ORDERED | RAKNET_DATAGRAM_RELIABLE_SEQUENCED | RAKNET_DATAGRAM_UNRELIABLE | RAKNET_DATAGRAM_UNRELIABLE_SEQUENCED => {
+            // Ekstrak payload Bedrock (setelah header reliability: sequence(2) + ack(8) + ...)
+            // Untuk saat ini, asumsikan payload game dimulai segera setelah pid.
+            // Bedrock: sequence(2) + length(2) atau hanya sequence(2) tergantung tipe.
+            let game_payload = if payload.len() >= 2 {
+                // Skip sequence number (2 byte LE)
+                &payload[2..]
+            } else {
+                payload
+            };
+            // Forward ke game handler sebagai paket Bedrock biasa
+            let _ = game_handle_inner(sock_ref, game_payload, src, peers);
+            Ok(())
+        }
+        RAKNET_DATAGRAM_RELIABLE_ACK => {
+            // Hanya terima ACK, tidak perlu merespons
+            Ok(())
+        }
+        _ => {
+            log_event(&format!("[raknet] paket online id=0x{:02x} diabaikan", pid));
+            Ok(())
+        }
+    }
+}
+
+// ========== Deteksi & routing utama ==========
+
+fn is_raknet_packet(data: &[u8]) -> bool {
+    data.len() >= 16 && &data[0..16] == &RAKNET_MAGIC
+}
+
+fn raknet_handle_packet(
+    sock: &std::net::UdpSocket,
+    data: &[u8],
+    src: std::net::SocketAddr,
+    peers: &std::sync::Arc<std::sync::Mutex<PeerMap>>,
+) -> Result<(), String> {
+    if data.len() < 17 {
+        return Err("paket terlalu pendek".to_string());
+    }
+    let pid = data[16];
+    match pid {
+        RAKNET_OFFLINE_PING_ID => raknet_handle_offline_ping(sock, data, src),
+        RAKNET_OPEN_CONNECTION_REQUEST_1 => raknet_handle_open_connection_request_1(sock, data, src),
+        RAKNET_OPEN_CONNECTION_REQUEST_2 => raknet_handle_open_connection_request_2(sock, data, src),
+        RAKNET_CONNECTION_REQUEST => raknet_handle_connection_request(sock, data, src),
+        RAKNET_DATAGRAM_RELIABLE | RAKNET_DATAGRAM_RELIABLE_ORDERED | RAKNET_DATAGRAM_RELIABLE_SEQUENCED
+        | RAKNET_DATAGRAM_UNRELIABLE | RAKNET_DATAGRAM_UNRELIABLE_SEQUENCED
+        | RAKNET_DATAGRAM_RELIABLE_ACK => {
+            raknet_handle_online_packet(sock, data, src, sock, peers)
+        }
+        _ => Ok(()),
+    }
+}
+
+// ========== Wrapper untuk game handler (bedrock packet via RakNet) ==========
+
+fn game_handle_inner(
+    sock: &std::net::UdpSocket,
+    payload: &[u8],
+    src: std::net::SocketAddr,
+    peers: &std::sync::Arc<std::sync::Mutex<PeerMap>>,
+) -> Result<(), String> {
+    if payload.is_empty() {
+        return Ok(());
+    }
+    let pid = payload[0];
+    let pbody = &payload[1..];
+    // Gabungkan dengan format paket Bedrock yang sudah ada: id + payload
+    // game_handle sudah menangani id u32 + payload; kita buat wrapper.
+    let mut game_msg = Vec::new();
+    game_msg.push(pid);
+    game_msg.extend_from_slice(pbody);
+    // Panggil game_handle dengan format paket Bedrock mentah
+    // game_handle expects: id u32, payload; kita pakai varian sederhana
+    // Untuk saat ini, langsung panggil handle melalui game_handle dengan wrapper.
+    // Kita perlu memanggil game_handle yang ada. Karena signature-nya berbeda,
+    // kita akan menangani paket-paket penting di sini.
+    match pid as u32 {
+        PK_LOGIN => {
+            // Login lewat RakNet: parse sederhana
+            let _ = pbody;
+            log_event(&format!("[raknet] Login paket dari {}", src));
+            // Balas PlayStatus LoginSuccess
+            let mut p = vec![];
+            p.extend_from_slice(&0i32.to_le_bytes());
+            // Kirim via RakNet reliable datagram
+            send_raknet_game_packet(sock, src, PK_PLAY_STATUS, &p, peers)?;
+        }
+        PK_REQUEST_CHUNK_RADIUS => {
+            let mut p = vec![];
+            put_vz(&mut p, 8);
+            send_raknet_game_packet(sock, src, PK_CHUNK_RADIUS_UPDATED, &p, peers)?;
+        }
+        PK_NETWORK_SETTINGS => {
+            // Abaikan (sudah ditangani handshake)
+        }
+        PK_TEXT => {
+            log_event(&format!("[raknet] Text paket dari {}", src));
+        }
+        PK_SUBCHUNK_REQUEST => {
+            // Balas semua udara
+            let mut p = vec![];
+            p.push(0);
+            put_vz(&mut p, 0);
+            put_i32(&mut p, 0);
+            put_i32(&mut p, 0);
+            put_i32(&mut p, 0);
+            put_uv32(&mut p, 0);
+            for _ in 0..1 {
+                p.push(0); p.push(0); p.push(6); p.push(0); p.push(0); p.push(0); p.push(0); p.push(0); p.push(0); p.push(0);
+            }
+            send_raknet_game_packet(sock, src, PK_SUBCHUNK, &p, peers)?;
+        }
+        _ => {
+            log_event(&format!("[raknet] paket game id={} diabaikan", pid));
+        }
+    }
+    Ok(())
+}
+
+fn send_raknet_game_packet(
+    sock: &std::net::UdpSocket,
+    src: std::net::SocketAddr,
+    pid: u32,
+    payload: &[u8],
+    peers: &std::sync::Arc<std::sync::Mutex<PeerMap>>,
+) -> Result<(), String> {
+    // Bangun paket Bedrock: varuint id + payload
+    let mut inner = Vec::new();
+    pk_put_varuint32(&mut inner, pid);
+    inner.extend_from_slice(payload);
+    // Framing Bedrock: 0xff + varuint length + data
+    let mut framed = vec![0xffu8];
+    framed.extend_from_slice(&pk_len_varuint(&inner));
+    framed.extend_from_slice(&inner);
+    // Kirim sebagai RakNet reliable datagram
+    let mut out = Vec::new();
+    out.extend_from_slice(&RAKNET_MAGIC);
+    out.push(RAKNET_DATAGRAM_RELIABLE);
+    out.extend_from_slice(&0u16.to_le_bytes()); // sequence placeholder
+    out.extend_from_slice(&framed);
+    sock.send_to(&out, src).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// ========== Integrasi ke UDP listener ==========
+
+fn udp_packet_raknet_or_dtls(
+    sock: &std::net::UdpSocket,
+    data: &[u8],
+    src: std::net::SocketAddr,
+    sess: &std::sync::Arc<std::sync::Mutex<std::collections::HashMap<std::string::String, Session>>>,
+    op: &OpKeyRef,
+    peers: &std::sync::Arc<std::sync::Mutex<PeerMap>>,
+) -> Result<(), String> {
+    if is_raknet_packet(data) {
+        return raknet_handle_packet(sock, data, src, peers);
+    }
+    // Bukan RakNet → anggap DTLS/ICE (kode lama)
+    udp_packet(sock, data, src, sess, op, peers)
 }
 
 // ===================== UDP: ICE + DTLS =====================
